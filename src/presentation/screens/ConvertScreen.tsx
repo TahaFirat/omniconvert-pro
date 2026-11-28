@@ -12,6 +12,7 @@ import {
   Image as ImageIcon,
   Layers,
   Music,
+  PenLine,
   ScanText,
   Scissors,
   Trash2,
@@ -29,6 +30,8 @@ import { formatFileSize, middleTruncate } from '../components/formatBytes';
 
 function renderToolIcon(toolId: GuidedToolId) {
   switch (toolId) {
+    case 'pdf-edit':
+      return <PenLine size={21} strokeWidth={2} />;
     case 'pdf-merge':
       return <Layers size={21} strokeWidth={2} />;
     case 'images-to-pdf':
@@ -448,7 +451,7 @@ export const ConvertScreen: React.FC = () => {
 
       {/* 3. Spacious 2-Column Guided Tool Grid */}
       <section style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <div className="pill-strip" role="tablist" aria-label={dict.convert.presetsTitle}>
+        <div className="pill-strip pill-strip--fade" role="tablist" aria-label={dict.convert.presetsTitle}>
           {categories.map((cat) => (
             <button
               key={cat.id}
@@ -464,14 +467,15 @@ export const ConvertScreen: React.FC = () => {
         </div>
 
         <div className="tools-grid">
-          {visibleTools.map((tool) => {
+          {visibleTools.map((tool, index) => {
             const copy = dict.tools[tool.copyKey];
+            const isHeroSpan = visibleTools.length % 2 === 1 && index === 0;
             return (
               <button
                 key={tool.id}
                 type="button"
                 data-testid={`tool-card-${tool.id}`}
-                className="tool-card"
+                className={isHeroSpan ? 'tool-card tool-card--wide' : 'tool-card'}
                 onClick={() => openWorkspace({ toolId: tool.id })}
               >
                 <div

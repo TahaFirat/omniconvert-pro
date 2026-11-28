@@ -95,6 +95,18 @@ describe('OmniConvert Pro UI, PDF Merge, Preview & Store Compliance Flows', () =
     expect(screen.getByTestId('paywall-restore-btn')).toBeInTheDocument();
   });
 
+  it('opens PDF Text Editor exclusively with TopBar and BottomNav hidden', async () => {
+    render(<App />);
+    fireEvent.click(screen.getByTestId('tool-card-pdf-edit'));
+
+    expect(await screen.findByTestId('pdf-editor-pick-btn')).toBeInTheDocument();
+    expect(screen.queryByTestId('nav-convert')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('offline-lock-toggle')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('pdf-editor-close-btn'));
+    expect(await screen.findByTestId('nav-convert')).toBeInTheDocument();
+  });
+
   it('exposes Restore Purchases and Open Source Licenses in Settings', async () => {
     render(<App />);
     fireEvent.click(screen.getByTestId('nav-settings'));

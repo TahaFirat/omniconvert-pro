@@ -21,6 +21,7 @@ import {
   stripPngMetadataLossless,
 } from '../infrastructure/local/losslessMetadataStripper';
 import { convertDataLocally } from '../infrastructure/local/localDataConverter';
+import { applyPdfTextEditsLocally } from '../infrastructure/local/pdfTextEditorEngine';
 import {
   mergePdfsLocally,
   parsePageRange,
@@ -140,6 +141,78 @@ describe('Physical Network Guard & Local Tier 2 Engines', () => {
     ]);
     const cleanedPng = stripPngMetadataLossless(fakePng);
     expect(cleanedPng.byteLength).toBe(fakePng.byteLength - 16);
+  });
+
+  it('replaces and adds Turkish Unicode text inside a PDF with fontkit subsetting and zero bloat', async () => {
+    const basePdf = await textToPdfLocally('Eski Fatura Tutari: 500 TL\nMusteri: Ahmet', {
+      ...DEFAULT_CONVERSION_OPTIONS,
+    });
+    const edited = await applyPdfTextEditsLocally(basePdf.blob, [
+      {
+        id: 'edit_1',
+        pageIndex: 0,
+        kind: 'replace',
+        x: 48,
+        y: 40,
+        width: 240,
+        height: 18,
+        baselineOffset: 13,
+        originalText: 'Eski Fatura Tutari: 500 TL',
+        text: 'Güncel Fatura Tutarı: ₺1.450,00 (Şubat / Öğrenci)',
+        fontFamily: 'sans',
+        bold: true,
+        italic: false,
+        fontSize: 12,
+        textColor: '#111111',
+        bgColor: '#FFFFFF',
+        align: 'left',
+        autoFit: true,
+      },
+      {
+        id: 'add_1',
+        pageIndex: 0,
+        kind: 'add',
+        x: 48,
+        y: 120,
+        width: 220,
+        height: 18,
+        baselineOffset: 14,
+        text: 'Onaylandı ✓ Çağrı İşçioğlu ★',
+        fontFamily: 'serif',
+        bold: false,
+        italic: false,
+        fontSize: 13,
+        textColor: '#15803D',
+        bgColor: 'transparent',
+        align: 'left',
+      },
+      {
+        id: 'white_1',
+        pageIndex: 0,
+        kind: 'whiteout',
+        x: 48,
+        y: 62,
+        width: 140,
+        height: 16,
+        baselineOffset: 12,
+        text: '',
+        fontFamily: 'sans',
+        bold: false,
+        italic: false,
+        fontSize: 11,
+        textColor: '#111111',
+        bgColor: '#FFFFFF',
+        align: 'left',
+      },
+    ]);
+
+    expect(edited.editCount).toBe(3);
+    expect(edited.mime).toBe('application/pdf');
+    expect(edited.blob.size).toBeGreaterThan(2000);
+    // Subsetted Turkish Noto Sans Bold + Noto Serif Regular should stay ultra-compact (< 80 KB)!
+    expect(edited.blob.size).toBeLessThan(80_000);
+    const parsed = await PDFDocument.load(new Uint8Array(await edited.blob.arrayBuffer()));
+    expect(parsed.getPageCount()).toBe(1);
   });
 });
 

@@ -10,6 +10,7 @@ import {
   FileArchive,
   Maximize2,
   Moon,
+  PenLine,
   Share2,
   Sun,
   X,
@@ -28,7 +29,7 @@ import {
   openNativeQuickLook,
   shareOrDownloadOutput,
 } from '../../infrastructure/native/omniNativeBridge';
-import { formatFileSize, middleTruncate } from './formatBytes';
+import { formatFileSize } from './formatBytes';
 
 export interface PreviewTarget {
   fileName: string;
@@ -66,7 +67,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   originalBlob,
   onClose,
 }) => {
-  const { dict, showToast, registerOverlay } = useApp();
+  const { dict, showToast, registerOverlay, openPdfEditor } = useApp();
 
   const item: PreviewTarget | null = useMemo(() => {
     if (target) return target;
@@ -280,12 +281,13 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
             <X size={20} />
           </button>
 
-          <div style={{ minWidth: 0, flex: 1, textAlign: 'center', padding: '0 4px' }}>
+          <div style={{ minWidth: 0, flex: 1, textAlign: 'center', padding: '0 6px' }}>
             <div
               className="truncate"
               style={{ fontWeight: 700, fontSize: '0.96rem', color: 'var(--text-primary)' }}
+              title={item.fileName}
             >
-              {middleTruncate(item.fileName, 26)}
+              {item.fileName}
             </div>
             <div
               className="truncate tabular"
@@ -339,16 +341,8 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                 {copied ? <Check size={18} color="var(--green)" /> : <Copy size={18} />}
               </button>
             )}
-            {item.blob && (
-              <button
-                type="button"
-                className="icon-btn"
-                style={{ background: 'var(--accent)', color: '#FFFFFF' }}
-                onClick={() => void shareOrDownloadOutput(item.blob!, item.fileName)}
-                aria-label={dict.queue.share}
-              >
-                <Share2 size={18} />
-              </button>
+            {!canCompareImage && !isPdf && !(resolvedText !== null && !isImage) && (
+              <div style={{ width: 44 }} />
             )}
           </div>
         </div>
@@ -696,6 +690,26 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                 <ZoomIn size={18} />
               </button>
             </div>
+          )}
+
+          {isPdf && item.blob && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              data-testid="preview-edit-pdf-btn"
+              style={{ width: '100%' }}
+              onClick={() => {
+                const file =
+                  item.blob instanceof File
+                    ? item.blob
+                    : new File([item.blob!], item.fileName, { type: 'application/pdf' });
+                onClose();
+                openPdfEditor(file);
+              }}
+            >
+              <PenLine size={17} />
+              <span>{dict.preview.editPdfText}</span>
+            </button>
           )}
 
           {isNativeIos() && item.blob && (

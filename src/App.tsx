@@ -8,6 +8,7 @@ import { TopBar } from './presentation/components/TopBar';
 import { ConvertScreen } from './presentation/screens/ConvertScreen';
 import { HistoryPresetsScreen } from './presentation/screens/HistoryPresetsScreen';
 import { PaywallModal } from './presentation/screens/PaywallModal';
+import { PdfEditorScreen } from './presentation/screens/PdfEditorScreen';
 import { QueueScreen } from './presentation/screens/QueueScreen';
 import { SettingsScreen } from './presentation/screens/SettingsScreen';
 import { ToolWorkspaceSheet } from './presentation/screens/ToolWorkspaceSheet';
@@ -18,6 +19,9 @@ const AppShell: React.FC = () => {
     activeWorkspace,
     openWorkspace,
     closeWorkspace,
+    pdfEditorOpen,
+    pdfEditorFile,
+    closePdfEditor,
     selectedInputs,
     toastMessage,
     reviewPromptVisible,
@@ -74,29 +78,32 @@ const AppShell: React.FC = () => {
           document.body,
         )}
 
-      {/* Non-intrusive Top Toast — never blocks bottom buttons or tab bar */}
+      {/* Non-intrusive Compact Top HUD Toast — sits inside top safe pill area, never blocks toolbars or cards */}
       {toastMessage && (
         <div
           role="status"
           style={{
             position: 'fixed',
-            top: 'calc(var(--safe-top) + 68px)',
+            top: 'calc(var(--safe-top) + 10px)',
             left: '50%',
             transform: 'translateX(-50%)',
             zIndex: 9900,
             pointerEvents: 'none',
-            maxWidth: 'calc(100vw - 32px)',
-            padding: '10px 18px',
+            maxWidth: 'calc(100vw - 48px)',
+            padding: '8px 16px',
             borderRadius: 'var(--radius-full)',
-            background: 'var(--bg-surface-secondary)',
+            background: 'var(--bg-surface)',
             color: 'var(--text-primary)',
-            border: '0.5px solid var(--separator-strong)',
-            backdropFilter: 'blur(20px)',
-            WebkitBackdropFilter: 'blur(20px)',
-            fontSize: '0.86rem',
+            border: '0.75px solid var(--separator-strong)',
+            backdropFilter: 'blur(24px)',
+            WebkitBackdropFilter: 'blur(24px)',
+            fontSize: '0.82rem',
             fontWeight: 600,
-            boxShadow: '0 8px 24px rgba(0,0,0,0.34)',
+            boxShadow: '0 8px 24px rgba(0,0,0,0.28)',
             textAlign: 'center',
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
           }}
         >
           {toastMessage}
@@ -104,6 +111,20 @@ const AppShell: React.FC = () => {
       )}
     </>
   );
+
+  // Mutually Exclusive Full-Screen PDF Text Editor (TopBar & BottomNav NOT mounted — ZERO overlap!)
+  if (pdfEditorOpen) {
+    const preselectedPdf =
+      pdfEditorFile ??
+      selectedInputs.find((i) => i.inspection.detectedFormatId === 'pdf')?.file ??
+      null;
+    return (
+      <div className="app-shell">
+        <PdfEditorScreen initialFile={preselectedPdf} onClose={closePdfEditor} />
+        {sharedOverlays}
+      </div>
+    );
+  }
 
   // Mutually Exclusive Full-Screen Tool Workspace:
   // TopBar and BottomNav are NOT mounted at all — ZERO overlap is physically possible!

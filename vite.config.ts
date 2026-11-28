@@ -9,6 +9,9 @@ export default defineConfig({
     sourcemap: false,
     target: 'es2022',
   },
+  optimizeDeps: {
+    include: ['@pdf-lib/fontkit', 'pdf-lib'],
+  },
   server: {
     port: 5173,
     strictPort: true,

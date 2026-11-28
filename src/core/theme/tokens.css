@@ -273,6 +273,13 @@ textarea {
   overflow-x: hidden;
   overscroll-behavior-y: contain;
   background: var(--bg-app);
+  scrollbar-width: none;
+}
+
+.scroll-viewport::-webkit-scrollbar,
+.fullscreen-body::-webkit-scrollbar,
+.modal-sheet-body::-webkit-scrollbar {
+  display: none;
 }
 
 .main-content {
@@ -370,6 +377,7 @@ textarea {
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior-y: contain;
+  scrollbar-width: none;
 }
 
 .fullscreen-body-inner {
@@ -632,15 +640,21 @@ textarea {
   display: none;
 }
 
+.pill-strip--fade {
+  padding-right: 22px;
+  -webkit-mask-image: linear-gradient(to right, #000 0%, #000 90%, transparent 100%);
+  mask-image: linear-gradient(to right, #000 0%, #000 90%, transparent 100%);
+}
+
 .filter-pill {
   flex-shrink: 0;
-  padding: 9px 15px;
-  min-height: 40px;
+  padding: 8px 13px;
+  min-height: 38px;
   border-radius: var(--radius-full);
   background: var(--bg-surface);
   border: 0.5px solid var(--separator);
   color: var(--text-secondary);
-  font-size: 0.84rem;
+  font-size: 0.82rem;
   font-weight: 600;
   white-space: nowrap;
   transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
@@ -685,6 +699,24 @@ textarea {
 .tool-card:active {
   transform: scale(0.97);
   background: var(--bg-surface-secondary);
+}
+
+.tool-card--wide {
+  grid-column: 1 / -1;
+  flex-direction: row;
+  align-items: center;
+  min-height: 82px;
+  gap: 14px;
+}
+
+@media (min-width: 620px) {
+  .tool-card--wide {
+    grid-column: auto;
+    flex-direction: column;
+    align-items: flex-start;
+    min-height: 136px;
+    gap: 12px;
+  }
 }
 
 .tool-icon-box {
@@ -814,6 +846,12 @@ textarea {
 .btn-primary {
   background: var(--accent);
   color: #FFFFFF;
+}
+
+.btn-primary:disabled {
+  opacity: 1;
+  background: var(--bg-fill-strong);
+  color: var(--text-muted);
 }
 
 .btn-secondary {
@@ -1001,6 +1039,7 @@ textarea {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior-y: contain;
+  scrollbar-width: none;
   padding: 16px 18px calc(24px + var(--safe-bottom)) 18px;
   display: flex;
   flex-direction: column;
@@ -1056,4 +1095,147 @@ textarea {
     linear-gradient(-45deg, transparent 75%, rgba(128, 128, 128, 0.16) 75%);
   background-size: 16px 16px;
   background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+/* ============================================================================
+   ON-DEVICE PDF TEXT EDITOR — ZERO-OVERLAP MOBILE-FIRST CHROME
+   ============================================================================ */
+.pdf-editor-toolbar {
+  flex-shrink: 0;
+  background: var(--header-glass);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border-bottom: 0.5px solid var(--separator);
+  padding: 8px max(12px, var(--safe-right)) 8px max(12px, var(--safe-left));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pdf-editor-toolbar-inner {
+  max-width: 760px;
+  width: 100%;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pdf-editor-subbar {
+  max-width: 760px;
+  width: 100%;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.pdf-find-bar {
+  max-width: 760px;
+  width: 100%;
+  margin: 0 auto;
+  padding-top: 6px;
+  border-top: 0.5px solid var(--separator);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pdf-mini-btn {
+  width: 34px;
+  height: 34px;
+  min-width: 34px;
+  min-height: 34px;
+  border-radius: 10px;
+  background: var(--bg-fill);
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.pdf-mini-btn:active:not(:disabled) {
+  transform: scale(0.94);
+  background: var(--bg-fill-strong);
+}
+
+.pdf-mini-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.pdf-mini-btn.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.pdf-editor-footer {
+  flex-shrink: 0;
+  background: var(--footer-glass);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border-top: 0.5px solid var(--separator);
+  padding: 10px max(14px, var(--safe-right)) max(18px, calc(var(--safe-bottom) + 12px)) max(14px, var(--safe-left));
+}
+
+.pdf-editor-inspector {
+  max-width: 760px;
+  width: 100%;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pdf-prop-group {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--bg-fill);
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.pdf-prop-btn {
+  min-width: 34px;
+  height: 34px;
+  padding: 0 9px;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+}
+
+.pdf-prop-btn.is-active {
+  background: var(--bg-surface);
+  color: var(--accent);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
+}
+
+.pdf-prop-pill {
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 11px;
+  background: var(--bg-fill);
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.pdf-prop-pill.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
 }

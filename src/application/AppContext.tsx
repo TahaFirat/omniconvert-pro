@@ -85,6 +85,11 @@ interface AppContextValue {
   activeWorkspace: ActiveWorkspaceState | null;
   openWorkspace: (workspace: ActiveWorkspaceState) => void;
   closeWorkspace: () => void;
+  pdfEditorOpen: boolean;
+  pdfEditorFile: File | null;
+  openPdfEditor: (file?: File | null) => void;
+  closePdfEditor: () => void;
+  recordEditedPdfResult: (sourceFile: File, editedBlob: Blob, editCount: number) => void;
   hasFullscreenOverlay: boolean;
   registerOverlay: () => () => void;
   toastMessage: string | null;
@@ -194,7 +199,27 @@ function revokeThumb(item: SelectedInputItem): void {
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [activeTab, setActiveTab] = useState<ActiveTab>('convert');
   const [activeWorkspace, setActiveWorkspace] = useState<ActiveWorkspaceState | null>(null);
+  const [pdfEditorOpen, setPdfEditorOpen] = useState(false);
+  const [pdfEditorFile, setPdfEditorFile] = useState<File | null>(null);
+
+  const openPdfEditor = useCallback((file?: File | null) => {
+    setActiveWorkspace(null);
+    setPdfEditorFile(file ?? null);
+    setPdfEditorOpen(true);
+  }, []);
+
+  const closePdfEditor = useCallback(() => {
+    setPdfEditorOpen(false);
+    setPdfEditorFile(null);
+  }, []);
+
   const openWorkspace = useCallback((workspace: ActiveWorkspaceState) => {
+    if (workspace.toolId === 'pdf-edit') {
+      setActiveWorkspace(null);
+      setPdfEditorFile(null);
+      setPdfEditorOpen(true);
+      return;
+    }
     setActiveWorkspace(workspace);
   }, []);
   const closeWorkspace = useCallback(() => {
@@ -894,6 +919,85 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
+  const recordEditedPdfResult = useCallback(
+    (sourceFile: File, editedBlob: Blob, editCount: number) => {
+      const jobId = makeId('job');
+      const baseName = sourceFile.name.replace(/\.pdf$/i, '') || 'belge';
+      const outName = `${baseName}_duzenlendi.pdf`;
+      const plan = {
+        sourceFormat: 'pdf',
+        targetFormat: 'pdf',
+        steps: [
+          {
+            source: 'pdf',
+            target: 'pdf',
+            tier: 2 as const,
+            engineId: 'local_pdf' as const,
+            qualityLoss: 0,
+            latencyMsEst: 150,
+          },
+        ],
+        highestTier: 2 as const,
+        totalWeight: 10,
+        warnings: [],
+        blockedByOfflineLock: false,
+        requiresCloud: false,
+        estimatedMs: 150,
+        estimatedCreditCost: 0,
+      };
+      const completedJob: ConversionJob = {
+        id: jobId,
+        createdAt: Date.now(),
+        completedAt: Date.now(),
+        file: sourceFile,
+        inspection: {
+          fileName: sourceFile.name,
+          detectedFormatId: 'pdf',
+          detectedMime: 'application/pdf',
+          claimedExtension: 'pdf',
+          confidence: 'magic_bytes',
+          isExtensionMismatch: false,
+          isEncrypted: false,
+          hasDrm: false,
+          fileSizeBytes: sourceFile.size,
+          warnings: [],
+        },
+        targetFormat: 'pdf',
+        plan,
+        options: { ...DEFAULT_CONVERSION_OPTIONS, stripExif: settings.defaultStripExif },
+        allowCloudOverride: false,
+        status: 'completed',
+        progress: 100,
+        stageLabel: `PDF (${editCount})`,
+        output: {
+          fileName: outName,
+          mime: 'application/pdf',
+          formatId: 'pdf',
+          sizeBytes: editedBlob.size,
+          blob: editedBlob,
+        },
+      };
+      setJobs((prev) => [completedJob, ...prev]);
+      appendHistory({
+        id: jobId,
+        timestamp: Date.now(),
+        sourceFileName: outName,
+        sourceFormat: 'pdf',
+        targetFormat: 'pdf',
+        sourceBytes: sourceFile.size,
+        outputBytes: editedBlob.size,
+        tier: 2,
+        stepsChain: ['pdf', 'pdf'],
+        status: 'completed',
+        durationMs: 120,
+        strippedExif: settings.defaultStripExif,
+      });
+      setActiveTab('queue');
+      void triggerHapticNotification('success');
+    },
+    [appendHistory, settings.defaultStripExif],
+  );
+
   const activeJobsCount = useMemo(
     () => jobs.filter((j) => j.status === 'running' || j.status === 'queued').length,
     [jobs],
@@ -905,7 +1009,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     activeWorkspace,
     openWorkspace,
     closeWorkspace,
-    hasFullscreenOverlay: overlayCount > 0 || activeWorkspace !== null,
+    pdfEditorOpen,
+    pdfEditorFile,
+    openPdfEditor,
+    closePdfEditor,
+    recordEditedPdfResult,
+    hasFullscreenOverlay: overlayCount > 0 || activeWorkspace !== null || pdfEditorOpen,
     registerOverlay,
     toastMessage,
     showToast,

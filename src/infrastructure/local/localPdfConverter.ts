@@ -1,4 +1,5 @@
 import { degrees, PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import fontkit from '@pdf-lib/fontkit';
 import { OmniError } from '../../core/errors';
 import type { ConversionOptions } from '../../domain/entities/job';
 import { convertImageLocally } from './localImageConverter';
@@ -8,6 +9,7 @@ import {
   stripPngMetadataLossless,
 } from './losslessMetadataStripper';
 import { extractPdfTextLocally, renderPdfPageToImageBlob } from './pdfPreviewEngine';
+import { loadBundledFontBytes } from './pdfTextEditorEngine';
 import { base64ToUint8, isNativeIos, OmniNativeEngine, uint8ToBase64 } from '../native/omniNativeBridge';
 
 function stripPdfMetadata(pdfDoc: PDFDocument): void {
@@ -291,6 +293,63 @@ export async function textToPdfLocally(
     } catch {
       // Fall through cleanly
     }
+  }
+
+  // 2. Real searchable vector Unicode PDF (full Turkish ğ/ş/ı/İ support!) via bundled SIL OFL Noto Sans + fontkit
+  try {
+    const ttfBytes = await loadBundledFontBytes('sans-regular');
+    if (ttfBytes) {
+      const pdfDoc = await PDFDocument.create();
+      pdfDoc.registerFontkit(fontkit);
+      if (options.stripExif) stripPdfMetadata(pdfDoc);
+      const font = await pdfDoc.embedFont(ttfBytes, { subset: true });
+      const fontSize = 11;
+      const lineHeight = 16.5;
+      const pageW = 595.28;
+      const pageH = 841.89;
+      const margin = 48;
+      const maxWidth = pageW - margin * 2;
+
+      const wrappedLines: string[] = [];
+      for (const rawLine of text.replace(/\r\n/g, '\n').split('\n')) {
+        if (!rawLine.trim()) {
+          wrappedLines.push('');
+          continue;
+        }
+        const words = rawLine.split(/\s+/);
+        let cur = '';
+        for (const w of words) {
+          const cand = cur ? `${cur} ${w}` : w;
+          if (font.widthOfTextAtSize(cand, fontSize) <= maxWidth) {
+            cur = cand;
+          } else {
+            if (cur) wrappedLines.push(cur);
+            cur = w;
+          }
+        }
+        if (cur) wrappedLines.push(cur);
+      }
+
+      let page = pdfDoc.addPage([pageW, pageH]);
+      let y = pageH - margin;
+      for (const line of wrappedLines) {
+        if (y < margin + lineHeight) {
+          page = pdfDoc.addPage([pageW, pageH]);
+          y = pageH - margin;
+        }
+        if (line) {
+          page.drawText(line, { x: margin, y, size: fontSize, font, color: rgb(0.08, 0.1, 0.14) });
+        }
+        y -= lineHeight;
+      }
+
+      const pdfBytes = await pdfDoc.save({ useObjectStreams: true });
+      const copy = new Uint8Array(pdfBytes.byteLength);
+      copy.set(pdfBytes);
+      return { blob: new Blob([copy], { type: 'application/pdf' }), mime: 'application/pdf' };
+    }
+  } catch {
+    // Fall through cleanly to canvas/WinAnsi fallbacks
   }
 
   const hasNonWinAnsi = /[ğĞşŞıİ]|[^\x00-\xFF]/.test(text);

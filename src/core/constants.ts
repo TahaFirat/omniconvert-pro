@@ -2,7 +2,7 @@ export const APP_CONFIG = {
   appName: 'OmniConvert',
   bundleId: 'com.omniconvert.app',
   appGroupId: 'group.com.omniconvert.app',
-  version: '1.1.1',
+  version: '1.2.0',
   cloudApiBaseUrl: import.meta.env.VITE_CLOUD_API_URL || '',
   cloudWorkerEnabled: Boolean(import.meta.env.VITE_CLOUD_API_URL),
   privacyPolicyUrl: 'https://tahafirat.github.io/omniconvert-pro/privacy.html',
@@ -69,10 +69,16 @@ export const OPEN_SOURCE_NOTICES: readonly OpenSourceNotice[] = [
     purpose: 'On-device ZIP / GZIP / DOCX / XLSX / EPUB archive processing with zip-bomb protection',
   },
   {
-    name: 'pdf-lib',
+    name: 'pdf-lib & @pdf-lib/fontkit',
     license: 'MIT License',
     url: 'https://github.com/Hopding/pdf-lib',
-    purpose: 'On-device PDF creation, merging, splitting, page rotation, and metadata removal',
+    purpose: 'On-device PDF creation, text editing, Unicode font subsetting, merging, splitting, and rotation',
+  },
+  {
+    name: 'Google Noto Fonts (Sans, Serif, Mono)',
+    license: 'SIL Open Font License 1.1',
+    url: 'https://github.com/googlefonts/noto-fonts',
+    purpose: 'Offline Unicode/Turkish vector typography for on-device PDF text replacement and export',
   },
   {
     name: 'PDF.js (pdfjs-dist)',

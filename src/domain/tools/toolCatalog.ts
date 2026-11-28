@@ -3,6 +3,7 @@ import type { ConversionOptions } from '../entities/job';
 export type ToolCategory = 'all' | 'pdf' | 'image' | 'media' | 'doc';
 
 export type GuidedToolId =
+  | 'pdf-edit'
   | 'pdf-merge'
   | 'images-to-pdf'
   | 'pdf-tools'
@@ -14,6 +15,7 @@ export type GuidedToolId =
   | 'universal';
 
 export type ToolCopyKey =
+  | 'pdfEdit'
   | 'pdfMerge'
   | 'imagesToPdf'
   | 'pdfTools'
@@ -39,6 +41,20 @@ export interface GuidedToolSpec {
 }
 
 export const GUIDED_TOOLS: readonly GuidedToolSpec[] = [
+  {
+    id: 'pdf-edit',
+    copyKey: 'pdfEdit',
+    category: 'pdf',
+    accentColor: 'var(--accent)',
+    accentBg: 'var(--accent-soft)',
+    accept: '.pdf,application/pdf',
+    multiple: false,
+    defaultTarget: 'pdf',
+    quickTargets: ['pdf'],
+    defaultOptions: {
+      stripExif: true,
+    },
+  },
   {
     id: 'pdf-merge',
     copyKey: 'pdfMerge',
