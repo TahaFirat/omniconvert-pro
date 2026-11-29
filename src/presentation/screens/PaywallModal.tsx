@@ -123,12 +123,29 @@ export const PaywallModal: React.FC = () => {
                   }}
                 >
                   <div style={{ minWidth: 0 }}>
-                    <div style={{ fontWeight: 700, fontSize: '0.98rem', color: 'var(--text-primary)' }}>{title}</div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                      <span style={{ fontWeight: 700, fontSize: '0.98rem', color: 'var(--text-primary)' }}>{title}</span>
+                      {plan.kind === 'yearly' && (
+                        <span
+                          style={{
+                            padding: '2px 7px',
+                            borderRadius: 'var(--radius-full)',
+                            background: 'var(--accent)',
+                            color: '#FFFFFF',
+                            fontSize: '0.66rem',
+                            fontWeight: 700,
+                            letterSpacing: '0.02em',
+                          }}
+                        >
+                          {dict.paywall.yearlyBadge}
+                        </span>
+                      )}
+                    </div>
                     <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: 3 }}>
                       {sub}
                     </div>
                   </div>
-                  <div className="tabular" style={{ fontWeight: 700, fontSize: '1.02rem', color: active ? 'var(--accent)' : 'var(--text-primary)', flexShrink: 0 }}>
+                  <div className="tabular" style={{ fontWeight: 700, fontSize: '1.08rem', color: active ? 'var(--accent)' : 'var(--text-primary)', flexShrink: 0 }}>
                     {livePrice}
                   </div>
                 </button>

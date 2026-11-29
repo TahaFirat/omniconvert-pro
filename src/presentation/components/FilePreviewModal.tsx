@@ -10,6 +10,7 @@ import {
   FileArchive,
   Maximize2,
   Moon,
+  Pencil,
   PenLine,
   Share2,
   Sun,
@@ -30,6 +31,7 @@ import {
   shareOrDownloadOutput,
 } from '../../infrastructure/native/omniNativeBridge';
 import { formatFileSize } from './formatBytes';
+import { RenameFileModal } from './RenameFileModal';
 
 export interface PreviewTarget {
   fileName: string;
@@ -47,6 +49,7 @@ interface FilePreviewModalProps {
   target?: PreviewTarget | null;
   originalSizeBytes?: number;
   originalBlob?: Blob;
+  onRename?: (newFullName: string) => void;
   onClose: () => void;
 }
 
@@ -65,6 +68,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   target,
   originalSizeBytes,
   originalBlob,
+  onRename,
   onClose,
 }) => {
   const { dict, showToast, registerOverlay, openPdfEditor } = useApp();
@@ -110,6 +114,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   const [archiveList, setArchiveList] = useState<Array<{ name: string; size: number }> | null>(null);
   const [loadingContent, setLoadingContent] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [renameOpen, setRenameOpen] = useState(false);
 
   const ext = item ? inferExt(item.fileName, item.formatId) : '';
   const isImage = Boolean(
@@ -307,6 +312,17 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+            {onRename && (
+              <button
+                type="button"
+                className="icon-btn"
+                data-testid="preview-rename-btn"
+                onClick={() => setRenameOpen(true)}
+                aria-label={dict.queue.renameTitle}
+              >
+                <Pencil size={17} />
+              </button>
+            )}
             {canCompareImage && (
               <button
                 type="button"
@@ -341,7 +357,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                 {copied ? <Check size={18} color="var(--green)" /> : <Copy size={18} />}
               </button>
             )}
-            {!canCompareImage && !isPdf && !(resolvedText !== null && !isImage) && (
+            {!onRename && !canCompareImage && !isPdf && !(resolvedText !== null && !isImage) && (
               <div style={{ width: 44 }} />
             )}
           </div>
@@ -746,6 +762,13 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
           )}
         </div>
       </footer>
+      <RenameFileModal
+        fileName={renameOpen && onRename ? item.fileName : null}
+        onClose={() => setRenameOpen(false)}
+        onConfirm={(newName) => {
+          onRename?.(newName);
+        }}
+      />
     </div>
   );
 

@@ -594,6 +594,14 @@ textarea {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
+.file-item-actions--three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.file-item-actions--five {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
 .file-action-pill {
   display: inline-flex;
   align-items: center;

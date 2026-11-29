@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { zipSync } from 'fflate';
 import { PDFDocument } from 'pdf-lib';
 import { OfflineLockedError, ZipBombError } from '../core/errors';
+import { buildRenamedFileName, sanitizeFileNameBase, splitFileName } from '../core/fileNameUtils';
 import {
+  isProFeatureJob,
   refundProAccess,
   reserveProAccess,
   shouldTriggerNaturalReviewPrompt,
@@ -216,8 +218,8 @@ describe('Physical Network Guard & Local Tier 2 Engines', () => {
   });
 });
 
-describe('Fair Balanced Pro Monetization & Trial Refund Invariants', () => {
-  it('keeps everyday conversions unlimited, grants 3 daily free Pro trials, and refunds on failure', () => {
+describe('Fair Balanced Pro Monetization, File Renaming & Trial Refund Invariants', () => {
+  it('keeps everyday conversions unlimited, grants 1 daily free Pro trial, gates PDF exports, and refunds on failure', () => {
     let state = createInitialEntitlementState();
 
     // Standard conversions NEVER spend trials
@@ -228,20 +230,45 @@ describe('Fair Balanced Pro Monetization & Trial Refund Invariants', () => {
     }
     expect(state.dailyProTrialsUsed).toBe(0);
 
-    // 3 daily free Pro feature trials
-    for (let i = 0; i < 3; i++) {
-      const r = reserveProAccess(state, true);
-      expect(r.reservation.usedType).toBe('daily_trial');
-      state = r.nextState;
-    }
-    expect(state.dailyProTrialsUsed).toBe(3);
+    // PDF exports count as Pro features
+    expect(
+      isProFeatureJob(
+        {
+          sourceFormat: 'jpg',
+          targetFormat: 'pdf',
+          steps: [],
+          highestTier: 2,
+          requiresCloud: false,
+          totalWeight: 20,
+          estimatedMs: 200,
+          warnings: [],
+          blockedByOfflineLock: false,
+        },
+        DEFAULT_CONVERSION_OPTIONS,
+        1,
+      ),
+    ).toBe(true);
 
-    // 4th Pro trial blocked until next day or Pro upgrade
+    // 1 daily free Pro feature trial
+    const r = reserveProAccess(state, true);
+    expect(r.reservation.usedType).toBe('daily_trial');
+    state = r.nextState;
+    expect(state.dailyProTrialsUsed).toBe(1);
+
+    // 2nd Pro trial blocked until next day or Pro upgrade
     expect(() => reserveProAccess(state, true)).toThrow();
 
     // Failure refunds trial immediately
     const refunded = refundProAccess(state, { usedType: 'daily_trial' });
-    expect(refunded.dailyProTrialsUsed).toBe(2);
+    expect(refunded.dailyProTrialsUsed).toBe(0);
+  });
+
+  it('safely sanitizes and preserves extensions when renaming PDFs and other files', () => {
+    expect(splitFileName('fatura_2026.PDF')).toEqual({ baseName: 'fatura_2026', extension: 'pdf' });
+    expect(sanitizeFileNameBase('  Sözleşme: 2026/11*  ')).toBe('Sözleşme_ 2026_11_');
+    expect(buildRenamedFileName('Yeni Fatura.pdf', 'pdf')).toBe('Yeni Fatura.pdf');
+    expect(buildRenamedFileName('Yeni Fatura', 'pdf')).toBe('Yeni Fatura.pdf');
+    expect(buildRenamedFileName('   ', 'jpg', 'foto')).toBe('foto.jpg');
   });
 
   it('triggers natural App Store review prompt ONLY after 3rd successful on-device conversion', () => {

@@ -16,6 +16,7 @@ import {
   Italic,
   Maximize2,
   Minus,
+  Pencil,
   PenLine,
   Plus,
   Redo2,
@@ -30,6 +31,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../application/AppContext';
 import { interpolate } from '../../core/i18n';
+import { RenameFileModal } from '../components/RenameFileModal';
 import {
   applyPdfTextEditsLocally,
   PdfEditorSession,
@@ -62,7 +64,7 @@ interface PdfEditorScreenProps {
 }
 
 export const PdfEditorScreen: React.FC<PdfEditorScreenProps> = ({ initialFile, onClose }) => {
-  const { dict, settings, showToast, recordEditedPdfResult } = useApp();
+  const { dict, settings, showToast, consumePdfExportProAccess, recordEditedPdfResult } = useApp();
   const copy = dict.pdfEditor;
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -70,6 +72,8 @@ export const PdfEditorScreen: React.FC<PdfEditorScreenProps> = ({ initialFile, o
   const sessionRef = useRef<PdfEditorSession | null>(null);
 
   const [sourceFile, setSourceFile] = useState<File | null>(initialFile);
+  const [customOutputName, setCustomOutputName] = useState<string>('');
+  const [renameModalOpen, setRenameModalOpen] = useState(false);
   const [pageIndex, setPageIndex] = useState(0);
   const [pageData, setPageData] = useState<PdfEditorPageData | null>(null);
   const [loadingDoc, setLoadingDoc] = useState(false);
@@ -258,6 +262,7 @@ export const PdfEditorScreen: React.FC<PdfEditorScreenProps> = ({ initialFile, o
     e.target.value = '';
     if (file) {
       setSourceFile(file);
+    setCustomOutputName('');
     }
   };
 
@@ -613,12 +618,17 @@ export const PdfEditorScreen: React.FC<PdfEditorScreenProps> = ({ initialFile, o
 
     if (finalOps.length === 0) return;
 
+    // Export / Save Gate: free users can open & edit freely on canvas, then use their 1 daily free Pro trial or upgrade to Pro on Save!
+    if (!consumePdfExportProAccess()) {
+      return;
+    }
+
     setSaving(true);
     try {
       const result = await applyPdfTextEditsLocally(sessionRef.current.sourceBytes, finalOps, {
         stripMetadata: settings.defaultStripExif,
       });
-      recordEditedPdfResult(sourceFile, result.blob, result.editCount);
+      recordEditedPdfResult(sourceFile, result.blob, result.editCount, customOutputName || undefined);
       showToast(interpolate(copy.savedToast, { count: result.editCount }));
       onClose();
     } catch (err) {
@@ -668,9 +678,33 @@ export const PdfEditorScreen: React.FC<PdfEditorScreenProps> = ({ initialFile, o
           </button>
 
           <div style={{ minWidth: 0, flex: 1, textAlign: 'center', padding: '0 4px' }}>
-            <div className="truncate" style={{ fontWeight: 700, fontSize: '0.96rem', color: 'var(--text-primary)' }}>
-              {sourceFile ? sourceFile.name : copy.title}
-            </div>
+            {sourceFile ? (
+              <button
+                type="button"
+                data-testid="pdf-editor-rename-btn"
+                onClick={() => setRenameModalOpen(true)}
+                aria-label={dict.queue.renameTitle}
+                style={{
+                  maxWidth: '100%',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 5,
+                  padding: '3px 8px',
+                  borderRadius: 8,
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <span className="truncate" style={{ fontWeight: 700, fontSize: '0.94rem' }}>
+                  {customOutputName || sourceFile.name}
+                </span>
+                <Pencil size={13} color="var(--accent)" style={{ flexShrink: 0 }} />
+              </button>
+            ) : (
+              <div className="truncate" style={{ fontWeight: 700, fontSize: '0.96rem', color: 'var(--text-primary)' }}>
+                {copy.title}
+              </div>
+            )}
             {totalPendingEdits > 0 && (
               <div className="tabular" style={{ fontSize: '0.72rem', fontWeight: 600, color: 'var(--accent)' }}>
                 {interpolate(copy.editCountBadge, { count: totalPendingEdits })}
@@ -1450,6 +1484,14 @@ export const PdfEditorScreen: React.FC<PdfEditorScreenProps> = ({ initialFile, o
           </div>
         </div>
       )}
+      <RenameFileModal
+        fileName={renameModalOpen && sourceFile ? customOutputName || sourceFile.name : null}
+        onClose={() => setRenameModalOpen(false)}
+        onConfirm={(newName) => {
+          setCustomOutputName(newName);
+          showToast(dict.queue.renamedToast);
+        }}
+      />
     </div>
   );
 };

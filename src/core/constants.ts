@@ -2,7 +2,7 @@ export const APP_CONFIG = {
   appName: 'OmniConvert',
   bundleId: 'com.omniconvert.app',
   appGroupId: 'group.com.omniconvert.app',
-  version: '1.2.0',
+  version: '1.3.0',
   cloudApiBaseUrl: import.meta.env.VITE_CLOUD_API_URL || '',
   cloudWorkerEnabled: Boolean(import.meta.env.VITE_CLOUD_API_URL),
   privacyPolicyUrl: 'https://tahafirat.github.io/omniconvert-pro/privacy.html',
@@ -30,10 +30,10 @@ export const SECURITY_GUARDS = {
 } as const;
 
 export const MONETIZATION_CONFIG = {
-  FREE_DAILY_PRO_TRIALS: 3,
-  FREE_BATCH_LIMIT: 3,
+  FREE_DAILY_PRO_TRIALS: 1,
+  FREE_BATCH_LIMIT: 2,
   PRO_BATCH_LIMIT: 150,
-  FREE_CUSTOM_PRESETS_LIMIT: 3,
+  FREE_CUSTOM_PRESETS_LIMIT: 2,
   REVIEW_PROMPT_AFTER_LOCAL_SUCCESSES: 3,
   PRODUCTS: {
     PRO_MONTHLY: 'com.omniconvert.pro.monthly',

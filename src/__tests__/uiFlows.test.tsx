@@ -60,6 +60,14 @@ describe('OmniConvert Pro UI, PDF Merge, Preview & Store Compliance Flows', () =
     // Open live preview modal and verify converted YAML content is shown
     fireEvent.click(screen.getByTestId('queue-preview-btn'));
     expect(await screen.findByText(/OmniConvert/)).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('preview-close-btn'));
+
+    // Rename the converted output file directly from QueueScreen
+    fireEvent.click(screen.getByTestId('queue-rename-btn'));
+    const renameInput = await screen.findByTestId('rename-file-input');
+    fireEvent.change(renameInput, { target: { value: 'rapor_guncel' } });
+    fireEvent.click(screen.getByTestId('rename-file-confirm-btn'));
+    expect(await screen.findByText('rapor_guncel.yaml')).toBeInTheDocument();
   });
 
   it('completes the guided PDF Merge workflow with 2 PDFs end-to-end', async () => {

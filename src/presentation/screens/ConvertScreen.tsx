@@ -12,6 +12,7 @@ import {
   Image as ImageIcon,
   Layers,
   Music,
+  Pencil,
   PenLine,
   ScanText,
   Scissors,
@@ -26,6 +27,7 @@ import {
 } from '../../domain/tools/toolCatalog';
 import { readClipboardContent } from '../../infrastructure/native/omniNativeBridge';
 import { FilePreviewModal, type PreviewTarget } from '../components/FilePreviewModal';
+import { RenameFileModal } from '../components/RenameFileModal';
 import { formatFileSize, middleTruncate } from '../components/formatBytes';
 
 function renderToolIcon(toolId: GuidedToolId) {
@@ -56,6 +58,7 @@ export const ConvertScreen: React.FC = () => {
     dict,
     selectedInputs,
     addFiles,
+    renameSelectedInput,
     removeSelectedInput,
     moveSelectedInput,
     clearSelectedInputs,
@@ -71,6 +74,7 @@ export const ConvertScreen: React.FC = () => {
 
   const [category, setCategory] = useState<ToolCategory>('all');
   const [previewItem, setPreviewItem] = useState<PreviewTarget | null>(null);
+  const [renameTarget, setRenameTarget] = useState<{ id: string; name: string } | null>(null);
 
   useEffect(() => {
     if (!pendingPresetLaunch) return;
@@ -400,7 +404,7 @@ export const ConvertScreen: React.FC = () => {
 
                 <div
                   className={`file-item-actions${
-                    selectedInputs.length === 1 ? ' file-item-actions--two' : ''
+                    selectedInputs.length === 1 ? ' file-item-actions--three' : ' file-item-actions--five'
                   }`}
                 >
                   <button
@@ -409,7 +413,17 @@ export const ConvertScreen: React.FC = () => {
                     onClick={() => openInputPreview(item)}
                   >
                     <Eye size={15} />
-                    <span>{dict.queue.preview}</span>
+                    {selectedInputs.length === 1 && <span>{dict.queue.preview}</span>}
+                  </button>
+                  <button
+                    type="button"
+                    className="file-action-pill"
+                    data-testid="input-rename-btn"
+                    onClick={() => setRenameTarget({ id: item.id, name: item.file.name })}
+                    aria-label={dict.queue.rename}
+                  >
+                    <Pencil size={14} />
+                    {selectedInputs.length === 1 && <span>{dict.queue.rename}</span>}
                   </button>
                   {selectedInputs.length > 1 && (
                     <>
@@ -513,6 +527,13 @@ export const ConvertScreen: React.FC = () => {
       </section>
 
       <FilePreviewModal target={previewItem} onClose={() => setPreviewItem(null)} />
+      <RenameFileModal
+        fileName={renameTarget?.name ?? null}
+        onClose={() => setRenameTarget(null)}
+        onConfirm={(newName) => {
+          if (renameTarget) renameSelectedInput(renameTarget.id, newName);
+        }}
+      />
     </div>
   );
 };

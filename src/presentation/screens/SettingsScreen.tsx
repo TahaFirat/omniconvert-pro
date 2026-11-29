@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { ChevronRight, X } from 'lucide-react';
 import { useApp } from '../../application/AppContext';
 import { getRemainingDailyProTrials } from '../../application/billingService';
-import { APP_CONFIG, OPEN_SOURCE_NOTICES } from '../../core/constants';
+import { APP_CONFIG, MONETIZATION_CONFIG, OPEN_SOURCE_NOTICES } from '../../core/constants';
 import { SUPPORTED_LOCALES } from '../../core/i18n';
 import type { ThemeMode } from '../../infrastructure/storage/localDb';
 import { formatFileSize } from '../components/formatBytes';
@@ -99,7 +99,7 @@ export const SettingsScreen: React.FC = () => {
             <div className="ios-row">
               <span style={{ fontWeight: 500, fontSize: '0.94rem' }}>{dict.settings.dailyTrials}</span>
               <span style={{ color: 'var(--text-muted)', fontSize: '0.92rem', fontWeight: 500 }}>
-                {remainingTrials} / 3
+                {remainingTrials} / {MONETIZATION_CONFIG.FREE_DAILY_PRO_TRIALS}
               </span>
             </div>
           )}

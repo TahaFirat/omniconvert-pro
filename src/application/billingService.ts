@@ -18,8 +18,12 @@ const PRO_MEDIA_ENGINES = new Set(['ios_avfoundation', 'ios_vision_ocr', 'ios_pd
 
 /**
  * Determines whether a conversion uses an advanced Pro feature.
- * Everyday single conversions (Images, DOCX/XLSX/EPUB/MD/HTML/TXT, Data JSON/YAML/CSV/XML,
- * Archives ZIP/TAR/GZ, Images->PDF, EXIF strip) are ALWAYS 100% free & unlimited!
+ * Everyday single conversions (Image <-> Image, Data JSON/YAML/CSV/XML, MD/HTML/TXT,
+ * Archives ZIP/TAR/GZ, EXIF strip, File Renaming, and Full-Screen Preview / PDF Editor canvas)
+ * are FREE & unlimited.
+ * High-value PDF Studio exports (any output -> PDF, PDF Merge/Split/Rotate, PDF -> Images,
+ * edited PDF Save), Video/Audio/GIF, Offline OCR, Apple RAW, and Batch (>2 files)
+ * use 1 free daily Pro trial (unlimited with OmniConvert Pro).
  */
 export function isProFeatureJob(
   plan: ConversionPlan,
@@ -29,7 +33,8 @@ export function isProFeatureJob(
   if (batchSize > MONETIZATION_CONFIG.FREE_BATCH_LIMIT) return true;
   if (PRO_RAW_SOURCES.has(plan.sourceFormat)) return true;
   if (plan.steps.some((s) => PRO_MEDIA_ENGINES.has(s.engineId))) return true;
-  if (plan.sourceFormat === 'pdf' && plan.targetFormat === 'pdf') return true; // PDF Split / Rotate / Merge
+  if (plan.targetFormat === 'pdf') return true; // All PDF generation & export (Images->PDF, Docs->PDF, PDF Merge/Split/Rotate)
+  if (plan.sourceFormat === 'pdf') return true; // PDF -> Images / OCR / Split / Rotate
   if (options.pdfPageRange?.trim()) return true;
   if (options.pdfRotateDegrees) return true;
   return false;

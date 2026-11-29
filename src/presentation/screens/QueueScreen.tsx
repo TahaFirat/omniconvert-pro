@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
-import { Archive, CheckCircle2, Eye, RotateCcw, Share2, X } from 'lucide-react';
+import { Archive, CheckCircle2, Eye, Pencil, RotateCcw, Share2, X } from 'lucide-react';
 import { useApp } from '../../application/AppContext';
 import { interpolate } from '../../core/i18n';
 import type { ConversionOutput } from '../../domain/entities/job';
 import { shareOrDownloadOutput } from '../../infrastructure/native/omniNativeBridge';
 import { FilePreviewModal } from '../components/FilePreviewModal';
+import { RenameFileModal } from '../components/RenameFileModal';
 import { formatFileSize, middleTruncate } from '../components/formatBytes';
 import { PrivacyBadge } from '../components/PrivacyBadge';
 
@@ -31,15 +32,18 @@ export const QueueScreen: React.FC = () => {
     jobs,
     cancelJob,
     retryJob,
+    renameJobOutput,
     clearCompletedJobs,
     bundleCompletedAsZip,
   } = useApp();
 
   const [previewState, setPreviewState] = useState<{
+    jobId: string;
     output: ConversionOutput;
     originalBytes: number;
     originalBlob: Blob;
   } | null>(null);
+  const [renameJobTarget, setRenameJobTarget] = useState<{ jobId: string; fileName: string } | null>(null);
   const completedCount = jobs.filter((j) => j.status === 'completed' && j.output?.blob).length;
 
   return (
@@ -159,13 +163,27 @@ export const QueueScreen: React.FC = () => {
                 )}
 
                 {job.status === 'completed' && job.output?.blob && (
-                  <div className="grid-2">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <button
+                      type="button"
+                      data-testid="queue-rename-btn"
+                      className="icon-btn"
+                      aria-label={dict.queue.renameTitle}
+                      title={dict.queue.renameTitle}
+                      onClick={() =>
+                        setRenameJobTarget({ jobId: job.id, fileName: job.output!.fileName })
+                      }
+                    >
+                      <Pencil size={17} />
+                    </button>
                     <button
                       type="button"
                       data-testid="queue-preview-btn"
                       className="btn btn-secondary"
+                      style={{ flex: 1 }}
                       onClick={() =>
                         setPreviewState({
+                          jobId: job.id,
                           output: job.output!,
                           originalBytes: job.file.size,
                           originalBlob: job.file,
@@ -178,6 +196,7 @@ export const QueueScreen: React.FC = () => {
                     <button
                       type="button"
                       className="btn btn-primary"
+                      style={{ flex: 1 }}
                       onClick={() =>
                         void shareOrDownloadOutput(job.output!.blob!, job.output!.fileName)
                       }
@@ -209,7 +228,25 @@ export const QueueScreen: React.FC = () => {
         output={previewState?.output ?? null}
         originalSizeBytes={previewState?.originalBytes}
         originalBlob={previewState?.originalBlob}
+        onRename={
+          previewState
+            ? (newName) => {
+                renameJobOutput(previewState.jobId, newName);
+                setPreviewState((prev) =>
+                  prev ? { ...prev, output: { ...prev.output, fileName: newName } } : null,
+                );
+              }
+            : undefined
+        }
         onClose={() => setPreviewState(null)}
+      />
+
+      <RenameFileModal
+        fileName={renameJobTarget?.fileName ?? null}
+        onClose={() => setRenameJobTarget(null)}
+        onConfirm={(newName) => {
+          if (renameJobTarget) renameJobOutput(renameJobTarget.jobId, newName);
+        }}
       />
     </div>
   );

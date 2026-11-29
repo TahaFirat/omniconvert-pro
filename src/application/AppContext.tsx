@@ -15,7 +15,9 @@ import {
   type Dictionary,
   type LocaleCode,
 } from '../core/i18n';
+import { MONETIZATION_CONFIG } from '../core/constants';
 import { OmniError } from '../core/errors';
+import { buildRenamedFileName, splitFileName } from '../core/fileNameUtils';
 import {
   createInitialEntitlementState,
   type EntitlementState,
@@ -89,7 +91,13 @@ interface AppContextValue {
   pdfEditorFile: File | null;
   openPdfEditor: (file?: File | null) => void;
   closePdfEditor: () => void;
-  recordEditedPdfResult: (sourceFile: File, editedBlob: Blob, editCount: number) => void;
+  consumePdfExportProAccess: () => boolean;
+  recordEditedPdfResult: (
+    sourceFile: File,
+    editedBlob: Blob,
+    editCount: number,
+    customOutputName?: string,
+  ) => void;
   hasFullscreenOverlay: boolean;
   registerOverlay: () => () => void;
   toastMessage: string | null;
@@ -108,6 +116,7 @@ interface AppContextValue {
 
   selectedInputs: SelectedInputItem[];
   addFiles: (files: File[]) => Promise<SelectedInputItem[]>;
+  renameSelectedInput: (id: string, newFullName: string) => void;
   removeSelectedInput: (id: string) => void;
   moveSelectedInput: (id: string, direction: 'up' | 'down') => void;
   clearSelectedInputs: () => void;
@@ -125,6 +134,7 @@ interface AppContextValue {
   }) => Promise<boolean>;
   cancelJob: (jobId: string) => void;
   retryJob: (jobId: string) => void;
+  renameJobOutput: (jobId: string, newFullName: string) => void;
   clearCompletedJobs: () => void;
   bundleCompletedAsZip: () => Promise<void>;
 
@@ -338,6 +348,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     void triggerHapticImpact('light');
     return inspected;
   }, []);
+
+  const renameSelectedInput = useCallback(
+    (id: string, newFullName: string) => {
+      setSelectedInputs((prev) =>
+        prev.map((item) => {
+          if (item.id !== id) return item;
+          const origExt = splitFileName(item.file.name).extension || item.inspection.detectedFormatId;
+          const finalName = buildRenamedFileName(newFullName, origExt, splitFileName(item.file.name).baseName);
+          const renamedFile = new File([item.file], finalName, {
+            type: item.file.type,
+            lastModified: item.file.lastModified,
+          });
+          return {
+            ...item,
+            file: renamedFile,
+            inspection: {
+              ...item.inspection,
+              fileName: finalName,
+            },
+          };
+        }),
+      );
+      showToast(dict.queue.renamedToast);
+    },
+    [dict.queue.renamedToast, showToast],
+  );
 
   const removeSelectedInput = useCallback((id: string) => {
     setSelectedInputs((prev) => {
@@ -555,20 +591,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const hasAnyPdf = selectedInputs.some((i) => i.inspection.detectedFormatId === 'pdf');
 
       if (targetFormat === 'pdf' && options.mergeIntoSinglePdf && allMergeableToPdf && selectedInputs.length > 1) {
-        // Pure Images -> PDF is 100% free; PDF Merge uses 1 daily free Pro trial (or unlimited for Pro)
+        // All PDF generation & merges (PDF Merge + Images->PDF) use 1 daily free Pro trial (unlimited for Pro)
         let resv: ProTrialReservation = { usedType: 'free_standard' };
-        if (hasAnyPdf) {
-          try {
-            const r = reserveProAccess(entitlementsRef.current, true);
-            resv = r.reservation;
-            if (r.nextState !== entitlementsRef.current) {
-              setEntitlements(r.nextState);
-              localDb.saveEntitlements(r.nextState);
-            }
-          } catch {
-            setPaywallOpen(true);
-            return false;
+        try {
+          const r = reserveProAccess(entitlementsRef.current, true);
+          resv = r.reservation;
+          if (r.nextState !== entitlementsRef.current) {
+            setEntitlements(r.nextState);
+            localDb.saveEntitlements(r.nextState);
           }
+        } catch {
+          setPaywallOpen(true);
+          return false;
         }
 
         const snapshot = [...selectedInputs];
@@ -630,7 +664,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             })),
             options,
           );
-          const fileName = buildOutputFileName(`birlesik_${snapshot.length}_dosya`, 'pdf');
+          const fileName = buildOutputFileName(
+            `birlesik_${snapshot.length}_dosya`,
+            'pdf',
+            options.customOutputName,
+          );
           setJobs((prev) =>
             prev.map((j) =>
               j.id === jobId
@@ -789,6 +827,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [executeJobInternal, jobs],
   );
 
+  const renameJobOutput = useCallback(
+    (jobId: string, newFullName: string) => {
+      let updatedFinalName: string | null = null;
+      setJobs((prev) =>
+        prev.map((j) => {
+          if (j.id !== jobId || !j.output) return j;
+          const origExt = splitFileName(j.output.fileName).extension || j.output.formatId;
+          const finalName = buildRenamedFileName(
+            newFullName,
+            origExt,
+            splitFileName(j.output.fileName).baseName,
+          );
+          updatedFinalName = finalName;
+          return {
+            ...j,
+            output: {
+              ...j.output,
+              fileName: finalName,
+            },
+          };
+        }),
+      );
+      if (updatedFinalName) {
+        const finalName = updatedFinalName;
+        setHistory((prev) => {
+          const next = prev.map((rec) =>
+            rec.id === jobId ? { ...rec, sourceFileName: finalName } : rec,
+          );
+          localDb.saveHistory(next);
+          return next;
+        });
+        showToast(dict.queue.renamedToast);
+      }
+    },
+    [dict.queue.renamedToast, showToast],
+  );
+
   const clearCompletedJobs = useCallback(() => {
     setJobs((prev) => prev.filter((j) => j.status === 'running' || j.status === 'queued'));
   }, []);
@@ -796,7 +871,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const bundleCompletedAsZip = useCallback(async () => {
     const done = jobs.filter((j) => j.status === 'completed' && j.output?.blob);
     if (done.length === 0) return;
-    if (!entitlementsRef.current.isPro && done.length > 3) {
+    if (!entitlementsRef.current.isPro && done.length > MONETIZATION_CONFIG.FREE_BATCH_LIMIT) {
       setPaywallOpen(true);
       return;
     }
@@ -919,11 +994,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
+  const consumePdfExportProAccess = useCallback((): boolean => {
+    try {
+      const res = reserveProAccess(entitlementsRef.current, true);
+      if (res.nextState !== entitlementsRef.current) {
+        setEntitlements(res.nextState);
+        localDb.saveEntitlements(res.nextState);
+      }
+      return true;
+    } catch {
+      setPaywallOpen(true);
+      return false;
+    }
+  }, []);
+
   const recordEditedPdfResult = useCallback(
-    (sourceFile: File, editedBlob: Blob, editCount: number) => {
+    (sourceFile: File, editedBlob: Blob, editCount: number, customOutputName?: string) => {
       const jobId = makeId('job');
       const baseName = sourceFile.name.replace(/\.pdf$/i, '') || 'belge';
-      const outName = `${baseName}_duzenlendi.pdf`;
+      const outName = customOutputName?.trim()
+        ? buildRenamedFileName(customOutputName, 'pdf', `${baseName}_duzenlendi`)
+        : `${baseName}_duzenlendi.pdf`;
       const plan = {
         sourceFormat: 'pdf',
         targetFormat: 'pdf',
@@ -1013,6 +1104,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     pdfEditorFile,
     openPdfEditor,
     closePdfEditor,
+    consumePdfExportProAccess,
     recordEditedPdfResult,
     hasFullscreenOverlay: overlayCount > 0 || activeWorkspace !== null || pdfEditorOpen,
     registerOverlay,
@@ -1030,6 +1122,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setLocale,
     selectedInputs,
     addFiles,
+    renameSelectedInput,
     removeSelectedInput,
     moveSelectedInput,
     clearSelectedInputs,
@@ -1041,6 +1134,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     enqueueAndRun,
     cancelJob,
     retryJob,
+    renameJobOutput,
     clearCompletedJobs,
     bundleCompletedAsZip,
     history,

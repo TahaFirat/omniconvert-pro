@@ -10,6 +10,7 @@ import {
   Eye,
   FilePlus2,
   Lock,
+  Pencil,
   Plus,
   Search,
   SlidersHorizontal,
@@ -27,6 +28,7 @@ import {
 import { conversionGraph } from '../../domain/graph/conversionGraph';
 import { getGuidedTool, type GuidedToolId } from '../../domain/tools/toolCatalog';
 import { FilePreviewModal, type PreviewTarget } from '../components/FilePreviewModal';
+import { RenameFileModal } from '../components/RenameFileModal';
 import { formatFileSize, middleTruncate } from '../components/formatBytes';
 import { IosSwitch } from '../components/IosSwitch';
 import { PrivacyBadge } from '../components/PrivacyBadge';
@@ -55,6 +57,7 @@ export const ToolWorkspaceSheet: React.FC<ToolWorkspaceSheetProps> = ({
     entitlements,
     selectedInputs,
     addFiles,
+    renameSelectedInput,
     removeSelectedInput,
     moveSelectedInput,
     enqueueAndRun,
@@ -90,6 +93,7 @@ export const ToolWorkspaceSheet: React.FC<ToolWorkspaceSheetProps> = ({
   const [presetNameInput, setPresetNameInput] = useState('');
   const [showPresetSave, setShowPresetSave] = useState(false);
   const [previewItem, setPreviewItem] = useState<PreviewTarget | null>(null);
+  const [renameTarget, setRenameTarget] = useState<{ id: string; name: string } | null>(null);
   const [inlineMediaUrl, setInlineMediaUrl] = useState<string | null>(null);
 
   const allMergeable =
@@ -272,7 +276,7 @@ export const ToolWorkspaceSheet: React.FC<ToolWorkspaceSheetProps> = ({
 
   const activeUsesPro = activePlan
     ? isProFeatureJob(activePlan, options, selectedInputs.length)
-    : isMergeTool;
+    : isMergeTool || toolId === 'images-to-pdf' || effectiveTarget === 'pdf';
   const remainingTrials = getRemainingDailyProTrials(entitlements);
 
   const ctaLabel = (() => {
@@ -505,7 +509,7 @@ export const ToolWorkspaceSheet: React.FC<ToolWorkspaceSheetProps> = ({
                     {/* Clean Spacious Action Strip — Zero Tiny Crammed Buttons! */}
                     <div
                       className={`file-item-actions${
-                        selectedInputs.length === 1 ? ' file-item-actions--two' : ''
+                        selectedInputs.length === 1 ? ' file-item-actions--three' : ' file-item-actions--five'
                       }`}
                     >
                       <button
@@ -514,7 +518,17 @@ export const ToolWorkspaceSheet: React.FC<ToolWorkspaceSheetProps> = ({
                         onClick={() => openInputPreview(item)}
                       >
                         <Eye size={15} />
-                        <span>{dict.queue.preview}</span>
+                        {selectedInputs.length === 1 && <span>{dict.queue.preview}</span>}
+                      </button>
+
+                      <button
+                        type="button"
+                        className="file-action-pill"
+                        onClick={() => setRenameTarget({ id: item.id, name: item.file.name })}
+                        aria-label={dict.queue.rename}
+                      >
+                        <Pencil size={14} />
+                        {selectedInputs.length === 1 && <span>{dict.queue.rename}</span>}
                       </button>
 
                       {selectedInputs.length > 1 && (
@@ -960,6 +974,49 @@ export const ToolWorkspaceSheet: React.FC<ToolWorkspaceSheetProps> = ({
             </div>
           )}
 
+          {/* Custom Output File Name (for single file or merged PDF!) */}
+          {selectedInputs.length > 0 &&
+            (selectedInputs.length === 1 || isMergeTool || toolId === 'images-to-pdf' || Boolean(options.mergeIntoSinglePdf)) &&
+            effectiveTarget && (
+              <div className="card" style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <label
+                  htmlFor="omni-output-name"
+                  style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 6 }}
+                >
+                  <Pencil size={13} color="var(--accent)" />
+                  <span>{dict.targetPicker.outputFileName}</span>
+                </label>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <input
+                    id="omni-output-name"
+                    type="text"
+                    className="input-field"
+                    data-testid="workspace-output-name-input"
+                    placeholder={dict.targetPicker.outputFileNamePlaceholder}
+                    value={options.customOutputName ?? ''}
+                    onChange={(e) =>
+                      setOptions((prev) => ({ ...prev, customOutputName: e.target.value }))
+                    }
+                    style={{ flex: 1, minHeight: 40, padding: '8px 12px' }}
+                  />
+                  <span
+                    className="tabular"
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: 10,
+                      background: 'var(--bg-fill)',
+                      color: 'var(--text-secondary)',
+                      fontSize: '0.82rem',
+                      fontWeight: 700,
+                      flexShrink: 0,
+                    }}
+                  >
+                    .{effectiveTarget}
+                  </span>
+                </div>
+              </div>
+            )}
+
           {/* Route Summary */}
           {activePlan && primary && (
             <div
@@ -1115,8 +1172,10 @@ export const ToolWorkspaceSheet: React.FC<ToolWorkspaceSheetProps> = ({
       <footer className="fullscreen-footer">
         <div className="fullscreen-footer-inner">
           {activeUsesPro && !entitlements.isPro && selectedInputs.length > 0 && (
-            <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', textAlign: 'center' }}>
-              {interpolate(dict.targetPicker.proTrialHint, { count: remainingTrials })}
+            <div style={{ fontSize: '0.78rem', color: remainingTrials > 0 ? 'var(--text-muted)' : 'var(--accent)', fontWeight: remainingTrials > 0 ? 500 : 600, textAlign: 'center' }}>
+              {remainingTrials > 0
+                ? interpolate(dict.targetPicker.proTrialHint, { count: remainingTrials })
+                : dict.targetPicker.proTrialExhausted}
             </div>
           )}
           <button
@@ -1178,6 +1237,13 @@ export const ToolWorkspaceSheet: React.FC<ToolWorkspaceSheetProps> = ({
 
       {/* Full-Screen Input File Preview */}
       <FilePreviewModal target={previewItem} onClose={() => setPreviewItem(null)} />
+      <RenameFileModal
+        fileName={renameTarget?.name ?? null}
+        onClose={() => setRenameTarget(null)}
+        onConfirm={(newName) => {
+          if (renameTarget) renameSelectedInput(renameTarget.id, newName);
+        }}
+      />
     </div>
   );
 

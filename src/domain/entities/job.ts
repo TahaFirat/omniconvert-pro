@@ -6,6 +6,7 @@ export interface ConversionOptions {
   dpi?: number; // 72..300
   stripExif: boolean;
   password?: string;
+  customOutputName?: string;
   ocrLanguage: 'tr' | 'en' | 'de' | 'es';
   mergeIntoSinglePdf?: boolean;
   pdfPageFit?: 'fit' | 'a4';

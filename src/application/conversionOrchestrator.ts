@@ -1,3 +1,4 @@
+import { buildRenamedFileName, splitFileName } from '../core/fileNameUtils';
 import {
   DrmBlockedError,
   EncryptedFileError,
@@ -9,11 +10,13 @@ import { getFormatDescriptor } from '../domain/formats/registry';
 import { tusCloudClient } from '../infrastructure/cloud/tusCloudClient';
 import { executeLocalStep } from '../infrastructure/local/localEngineRouter';
 
-export function buildOutputFileName(sourceName: string, targetFormatId: string): string {
-  const dot = sourceName.lastIndexOf('.');
-  const base = dot > 0 ? sourceName.slice(0, dot) : sourceName;
-  const cleanBase = base.replace(/[^a-zA-Z0-9._\-\s()]/g, '_').trim() || 'converted';
-  return `${cleanBase}.${targetFormatId}`;
+export function buildOutputFileName(
+  sourceName: string,
+  targetFormatId: string,
+  customOutputName?: string,
+): string {
+  const base = customOutputName?.trim() || splitFileName(sourceName).baseName;
+  return buildRenamedFileName(base, targetFormatId, 'converted');
 }
 
 export interface OrchestratorCallbacks {
@@ -125,7 +128,7 @@ export async function runConversionJob(
 
   return {
     output: {
-      fileName: buildOutputFileName(job.file.name, job.targetFormat),
+      fileName: buildOutputFileName(job.file.name, job.targetFormat, job.options.customOutputName),
       mime: finalMime,
       formatId: job.targetFormat,
       sizeBytes: currentBlob.size,
