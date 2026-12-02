@@ -1,6 +1,6 @@
 {
   "name": "omniconvert-pro",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "private": true,
   "type": "module",
   "description": "OmniConvert Pro — 3-Tier Hybrid Local-First Universal File Converter (Capacitor iOS + Rust Core + Zero-Knowledge Cloud Worker)",

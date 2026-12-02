@@ -11,10 +11,12 @@ public class OmniBillingPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "getProducts", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "purchaseProduct", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "restorePurchases", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "checkActiveEntitlements", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "requestAppStoreReview", returnType: CAPPluginReturnPromise)
     ]
 
     private var updatesTask: Task<Void, Never>?
+    private var cachedProducts: [String: Product] = [:]
 
     override public func load() {
         // StoreKit 2 recommended transaction observer for interrupted / Ask-to-Buy / renewal transactions
@@ -39,9 +41,12 @@ public class OmniBillingPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
 
-        Task {
+        Task { @MainActor in
             do {
-                let products = try await Product.products(for: productIds)
+                let products = try await fetchProductsWithRetry(ids: productIds)
+                for p in products {
+                    self.cachedProducts[p.id] = p
+                }
                 let list: [[String: Any]] = products.map { p in
                     [
                         "id": p.id,
@@ -52,26 +57,50 @@ public class OmniBillingPlugin: CAPPlugin, CAPBridgedPlugin {
                 }
                 call.resolve(["products": list])
             } catch {
-                call.reject("StoreKit 2 product lookup error: \(error.localizedDescription)")
+                call.reject("App Store ürünleri alınamadı: \(error.localizedDescription)")
             }
         }
     }
 
-    /// Native StoreKit 2 In-App Purchase (Guideline 3.1.1 compliant — zero external checkout).
+    /// Native StoreKit 2 In-App Purchase anchored to active UIViewController / UIWindowScene (iOS 17/18/26 safe!).
     @objc public func purchaseProduct(_ call: CAPPluginCall) {
         guard let productId = call.getString("productId"), !productId.isEmpty else {
             call.reject("Missing productId")
             return
         }
 
-        Task {
+        Task { @MainActor in
+            guard AppStore.canMakePayments else {
+                call.reject("Bu cihazda App Store satın alımları kısıtlanmış (Ekran Süresi / Kısıtlamalar).")
+                return
+            }
+
             do {
-                let products = try await Product.products(for: [productId])
-                guard let product = products.first else {
-                    call.reject("App Store ürünü yüklenemedi. Lütfen internet bağlantınızı kontrol edip tekrar deneyin.")
+                var product = self.cachedProducts[productId]
+                if product == nil {
+                    let fetched = try await fetchProductsWithRetry(ids: [productId])
+                    product = fetched.first
+                    if let p = product {
+                        self.cachedProducts[p.id] = p
+                    }
+                }
+
+                guard let targetProduct = product else {
+                    call.reject("App Store ürünü henüz hazır değil veya bağlantı kurulamadı. Lütfen birkaç dakika sonra tekrar deneyin.")
                     return
                 }
-                let result = try await product.purchase()
+
+                let result: Product.PurchaseResult
+                if #available(iOS 18.2, *), let vc = self.bridge?.viewController {
+                    result = try await targetProduct.purchase(confirmIn: vc)
+                } else if #available(iOS 17.0, *),
+                          let scene = self.bridge?.viewController?.view.window?.windowScene
+                            ?? UIApplication.shared.connectedScenes.first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene {
+                    result = try await targetProduct.purchase(confirmIn: scene)
+                } else {
+                    result = try await targetProduct.purchase()
+                }
+
                 switch result {
                 case .success(let verification):
                     switch verification {
@@ -83,16 +112,18 @@ public class OmniBillingPlugin: CAPPlugin, CAPBridgedPlugin {
                             "productId": transaction.productID
                         ])
                     case .unverified(_, let error):
-                        call.reject("Transaction verification failed: \(error.localizedDescription)")
+                        call.reject("Satın alma doğrulanamadı: \(error.localizedDescription)")
                     }
                 case .userCancelled:
                     call.resolve([
                         "success": false,
+                        "cancelled": true,
                         "productId": productId
                     ])
                 case .pending:
                     call.resolve([
                         "success": false,
+                        "pending": true,
                         "productId": productId
                     ])
                 @unknown default:
@@ -101,15 +132,45 @@ public class OmniBillingPlugin: CAPPlugin, CAPBridgedPlugin {
                         "productId": productId
                     ])
                 }
+            } catch StoreKitError.networkError(_) {
+                call.reject("App Store sunucusuna bağlanılamadı. İnternet bağlantınızı kontrol edip tekrar deneyin.")
+            } catch StoreKitError.userCancelled {
+                call.resolve([
+                    "success": false,
+                    "cancelled": true,
+                    "productId": productId
+                ])
             } catch {
-                call.reject("StoreKit 2 purchase error: \(error.localizedDescription)")
+                call.reject("Satın alma tamamlanamadı: \(error.localizedDescription)")
             }
+        }
+    }
+
+    /// Silent launch-time entitlement sync (no Apple ID password prompt).
+    @objc public func checkActiveEntitlements(_ call: CAPPluginCall) {
+        Task { @MainActor in
+            var activeIds: [String] = []
+            var isPro = false
+            for await verification in Transaction.currentEntitlements {
+                if case .verified(let transaction) = verification {
+                    if transaction.revocationDate == nil {
+                        activeIds.append(transaction.productID)
+                        if transaction.productID.contains(".pro.") {
+                            isPro = true
+                        }
+                    }
+                }
+            }
+            call.resolve([
+                "isPro": isPro,
+                "activeProductIds": activeIds
+            ])
         }
     }
 
     /// Native StoreKit 2 Restore Purchases (Subscriptions + Non-Consumable Lifetime).
     @objc public func restorePurchases(_ call: CAPPluginCall) {
-        Task {
+        Task { @MainActor in
             do {
                 try await AppStore.sync()
                 var restoredIds: [String] = []
@@ -131,7 +192,7 @@ public class OmniBillingPlugin: CAPPlugin, CAPBridgedPlugin {
                     "restoredProductIds": restoredIds
                 ])
             } catch {
-                call.reject("StoreKit 2 restore error: \(error.localizedDescription)")
+                call.reject("Satın alımlar geri yüklenemedi: \(error.localizedDescription)")
             }
         }
     }
@@ -147,5 +208,14 @@ public class OmniBillingPlugin: CAPPlugin, CAPBridgedPlugin {
                 call.resolve(["presented": false])
             }
         }
+    }
+
+    private func fetchProductsWithRetry(ids: [String]) async throws -> [Product] {
+        let first = try await Product.products(for: ids)
+        if !first.isEmpty {
+            return first
+        }
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        return try await Product.products(for: ids)
     }
 }

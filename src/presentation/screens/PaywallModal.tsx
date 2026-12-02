@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, X } from 'lucide-react';
 import { useApp } from '../../application/AppContext';
@@ -13,10 +13,20 @@ export const PaywallModal: React.FC = () => {
     buyProduct,
     restorePurchases,
     storePrices,
+    refreshStorePrices,
   } = useApp();
 
   const [selectedId, setSelectedId] = useState<string>(MONETIZATION_CONFIG.PRODUCTS.PRO_YEARLY);
   const [busy, setBusy] = useState(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!paywallOpen) {
+      setErrorText(null);
+      return;
+    }
+    void refreshStorePrices();
+  }, [paywallOpen, refreshStorePrices]);
 
   if (!paywallOpen) return null;
 
@@ -29,9 +39,14 @@ export const PaywallModal: React.FC = () => {
 
   const handleContinue = async () => {
     setBusy(true);
+    setErrorText(null);
     try {
-      const ok = await buyProduct(selectedId);
-      if (ok) setPaywallOpen(false);
+      const res = await buyProduct(selectedId);
+      if (res.purchased) {
+        setPaywallOpen(false);
+      } else if (res.errorMessage) {
+        setErrorText(res.errorMessage);
+      }
     } finally {
       setBusy(false);
     }
@@ -71,12 +86,12 @@ export const PaywallModal: React.FC = () => {
         </div>
 
         <div className="modal-sheet-body">
-          {/* Clean 4-Point Pro Benefits */}
+          {/* Clean 4-Point Pro Benefits (Compact zero-clip fit) */}
           <div className="ios-group" style={{ background: 'var(--sheet-card)' }}>
             {features.map((feat) => (
-              <div key={feat} className="ios-row" style={{ minHeight: 46, padding: '11px 14px' }}>
-                <span style={{ display: 'inline-flex', alignItems: 'flex-start', gap: 10, fontSize: '0.88rem', lineHeight: 1.4, color: 'var(--text-primary)' }}>
-                  <Check size={17} color="var(--accent)" strokeWidth={2.4} style={{ flexShrink: 0, marginTop: 2 }} />
+              <div key={feat} className="ios-row" style={{ minHeight: 38, padding: '8px 12px' }}>
+                <span style={{ display: 'inline-flex', alignItems: 'flex-start', gap: 9, fontSize: '0.84rem', lineHeight: 1.34, color: 'var(--text-primary)' }}>
+                  <Check size={16} color="var(--accent)" strokeWidth={2.4} style={{ flexShrink: 0, marginTop: 2 }} />
                   <span>{feat}</span>
                 </span>
               </div>
@@ -84,7 +99,7 @@ export const PaywallModal: React.FC = () => {
           </div>
 
           {/* Fair 3-Plan Selector with Live StoreKit 2 Prices */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {PRO_PLAN_PRODUCTS.map((plan) => {
               const active = selectedId === plan.productId;
               const title =
@@ -106,15 +121,18 @@ export const PaywallModal: React.FC = () => {
                   key={plan.productId}
                   type="button"
                   data-testid={`plan-${plan.kind}`}
-                  onClick={() => setSelectedId(plan.productId)}
+                  onClick={() => {
+                    setSelectedId(plan.productId);
+                    setErrorText(null);
+                  }}
                   style={{
                     width: '100%',
-                    minHeight: 68,
+                    minHeight: 58,
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
-                    gap: 12,
-                    padding: '14px 16px',
+                    gap: 10,
+                    padding: '10px 14px',
                     borderRadius: 'var(--radius-md)',
                     border: `1.5px solid ${active ? 'var(--accent)' : 'var(--separator)'}`,
                     background: active ? 'var(--accent-soft)' : 'var(--sheet-card)',
@@ -124,7 +142,7 @@ export const PaywallModal: React.FC = () => {
                 >
                   <div style={{ minWidth: 0 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-                      <span style={{ fontWeight: 700, fontSize: '0.98rem', color: 'var(--text-primary)' }}>{title}</span>
+                      <span style={{ fontWeight: 700, fontSize: '0.96rem', color: 'var(--text-primary)' }}>{title}</span>
                       {plan.kind === 'yearly' && (
                         <span
                           style={{
@@ -132,7 +150,7 @@ export const PaywallModal: React.FC = () => {
                             borderRadius: 'var(--radius-full)',
                             background: 'var(--accent)',
                             color: '#FFFFFF',
-                            fontSize: '0.66rem',
+                            fontSize: '0.65rem',
                             fontWeight: 700,
                             letterSpacing: '0.02em',
                           }}
@@ -141,17 +159,35 @@ export const PaywallModal: React.FC = () => {
                         </span>
                       )}
                     </div>
-                    <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: 3 }}>
+                    <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)', marginTop: 2 }}>
                       {sub}
                     </div>
                   </div>
-                  <div className="tabular" style={{ fontWeight: 700, fontSize: '1.08rem', color: active ? 'var(--accent)' : 'var(--text-primary)', flexShrink: 0 }}>
+                  <div className="tabular" style={{ fontWeight: 700, fontSize: '1.06rem', color: active ? 'var(--accent)' : 'var(--text-primary)', flexShrink: 0 }}>
                     {livePrice}
                   </div>
                 </button>
               );
             })}
           </div>
+
+          {errorText && (
+            <div
+              role="alert"
+              style={{
+                padding: '9px 12px',
+                borderRadius: 'var(--radius-sm)',
+                background: 'var(--red-soft)',
+                color: 'var(--red-text)',
+                fontSize: '0.8rem',
+                fontWeight: 600,
+                lineHeight: 1.4,
+                textAlign: 'center',
+              }}
+            >
+              {errorText}
+            </div>
+          )}
 
           <button
             type="button"
@@ -169,21 +205,21 @@ export const PaywallModal: React.FC = () => {
             className="btn btn-ghost"
             data-testid="paywall-restore-btn"
             onClick={() => void restorePurchases()}
-            style={{ width: '100%' }}
+            style={{ width: '100%', minHeight: 38, padding: '6px 12px', fontSize: '0.88rem' }}
           >
             {dict.paywall.restorePurchases}
           </button>
 
-          <p style={{ margin: 0, fontSize: '0.74rem', color: 'var(--text-muted)', lineHeight: 1.48, textAlign: 'center' }}>
+          <p style={{ margin: 0, fontSize: '0.7rem', color: 'var(--text-muted)', lineHeight: 1.42, textAlign: 'center' }}>
             {dict.paywall.autoRenewalDisclosure}
           </p>
 
-          <div style={{ display: 'flex', justifyContent: 'center', gap: 20, fontSize: '0.8rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'center', gap: 20, fontSize: '0.78rem' }}>
             <a
               href={APP_CONFIG.privacyPolicyUrl}
               target="_blank"
               rel="noopener noreferrer"
-              style={{ color: 'var(--text-muted)', textDecoration: 'none', padding: '6px 4px' }}
+              style={{ color: 'var(--text-muted)', textDecoration: 'none', padding: '4px 4px' }}
             >
               {dict.settings.privacyPolicy}
             </a>
@@ -191,7 +227,7 @@ export const PaywallModal: React.FC = () => {
               href={APP_CONFIG.termsOfUseUrl}
               target="_blank"
               rel="noopener noreferrer"
-              style={{ color: 'var(--text-muted)', textDecoration: 'none', padding: '6px 4px' }}
+              style={{ color: 'var(--text-muted)', textDecoration: 'none', padding: '4px 4px' }}
             >
               {dict.settings.termsOfUse}
             </a>

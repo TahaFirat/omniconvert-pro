@@ -78,39 +78,15 @@ const AppShell: React.FC = () => {
           document.body,
         )}
 
-      {/* Non-intrusive Compact Top HUD Toast — sits inside top safe pill area, never blocks toolbars or cards */}
-      {toastMessage && (
-        <div
-          role="status"
-          style={{
-            position: 'fixed',
-            top: 'calc(var(--safe-top) + 10px)',
-            left: '50%',
-            transform: 'translateX(-50%)',
-            zIndex: 9900,
-            pointerEvents: 'none',
-            maxWidth: 'calc(100vw - 48px)',
-            padding: '8px 16px',
-            borderRadius: 'var(--radius-full)',
-            background: 'var(--bg-surface)',
-            color: 'var(--text-primary)',
-            border: '0.75px solid var(--separator-strong)',
-            backdropFilter: 'blur(24px)',
-            WebkitBackdropFilter: 'blur(24px)',
-            fontSize: '0.82rem',
-            fontWeight: 600,
-            boxShadow: '0 8px 24px rgba(0,0,0,0.28)',
-            textAlign: 'center',
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-          }}
-        >
-          {toastMessage}
-        </div>
-      )}
+      {/* Dedicated Non-Overlapping Inline Toast Strip (replaces floating overlay — ZERO overlap with TopBar or buttons!) */}
     </>
   );
+
+  const inlineToast = toastMessage ? (
+    <div className="toast-strip" role="status">
+      <span className="truncate">{toastMessage}</span>
+    </div>
+  ) : null;
 
   // Mutually Exclusive Full-Screen PDF Text Editor (TopBar & BottomNav NOT mounted — ZERO overlap!)
   if (pdfEditorOpen) {
@@ -121,6 +97,7 @@ const AppShell: React.FC = () => {
     return (
       <div className="app-shell">
         <PdfEditorScreen initialFile={preselectedPdf} onClose={closePdfEditor} />
+        {inlineToast}
         {sharedOverlays}
       </div>
     );
@@ -138,6 +115,7 @@ const AppShell: React.FC = () => {
           onClose={closeWorkspace}
           embeddedInShell
         />
+        {inlineToast}
         {sharedOverlays}
       </div>
     );
@@ -146,6 +124,7 @@ const AppShell: React.FC = () => {
   return (
     <div className="app-shell">
       <TopBar />
+      {inlineToast}
 
       <div ref={scrollRef} className="scroll-viewport">
         <main className="main-content">

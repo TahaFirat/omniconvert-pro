@@ -61,6 +61,7 @@ import {
   reserveProAccess,
   restoreStorePurchases,
   shouldTriggerNaturalReviewPrompt,
+  syncSilentEntitlements,
   type ProTrialReservation,
 } from './billingService';
 import { buildOutputFileName, runConversionJob } from './conversionOrchestrator';
@@ -147,7 +148,8 @@ interface AppContextValue {
 
   entitlements: EntitlementState;
   storePrices: StoreProductPriceMap;
-  buyProduct: (productId: string) => Promise<boolean>;
+  refreshStorePrices: () => Promise<void>;
+  buyProduct: (productId: string) => Promise<{ purchased: boolean; errorMessage?: string }>;
   restorePurchases: () => Promise<void>;
   cacheBytes: number;
   clearTempCache: () => Promise<void>;
@@ -272,9 +274,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 3400);
   }, []);
 
-  useEffect(() => {
-    void fetchStoreKitPrices().then(setStorePrices);
+  const refreshStorePrices = useCallback(async () => {
+    const prices = await fetchStoreKitPrices();
+    setStorePrices(prices);
   }, []);
+
+  useEffect(() => {
+    void refreshStorePrices();
+    void syncSilentEntitlements(entitlementsRef.current).then((synced) => {
+      if (synced !== entitlementsRef.current) {
+        setEntitlements(synced);
+        localDb.saveEntitlements(synced);
+      }
+    });
+  }, [refreshStorePrices]);
 
   useEffect(() => {
     networkGuard.setOfflineLocked(settings.offlineOnlyMode);
@@ -934,7 +947,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const buyProduct = useCallback(
-    async (productId: string): Promise<boolean> => {
+    async (productId: string): Promise<{ purchased: boolean; errorMessage?: string }> => {
       try {
         const res = await purchaseIapProduct(entitlementsRef.current, productId);
         if (res.purchased) {
@@ -943,10 +956,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           showToast(dict.paywall.purchaseSuccess);
           void triggerHapticNotification('success');
         }
-        return res.purchased;
+        return { purchased: res.purchased };
       } catch (err) {
-        showToast(err instanceof Error ? err.message : dict.paywall.purchaseFailed);
-        return false;
+        const errorMessage = err instanceof Error ? err.message : dict.paywall.purchaseFailed;
+        showToast(errorMessage);
+        return { purchased: false, errorMessage };
       }
     },
     [dict.paywall.purchaseFailed, dict.paywall.purchaseSuccess, showToast],
@@ -1145,6 +1159,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     deleteCustomPreset,
     entitlements,
     storePrices,
+    refreshStorePrices,
     buyProduct,
     restorePurchases,
     cacheBytes,

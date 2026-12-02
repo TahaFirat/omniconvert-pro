@@ -78,8 +78,14 @@ export interface OmniBillingPlugin {
   getProducts(options: { productIds: string[] }): Promise<{ products: StoreKitProductInfo[] }>;
   purchaseProduct(options: { productId: string }): Promise<{
     success: boolean;
+    cancelled?: boolean;
+    pending?: boolean;
     transactionId?: string;
     productId: string;
+  }>;
+  checkActiveEntitlements(): Promise<{
+    isPro: boolean;
+    activeProductIds: string[];
   }>;
   restorePurchases(): Promise<{
     isPro: boolean;

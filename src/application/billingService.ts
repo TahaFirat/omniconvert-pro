@@ -177,6 +177,26 @@ export async function purchaseIapProduct(
   return { nextState: state, purchased: false };
 }
 
+export async function syncSilentEntitlements(
+  state: EntitlementState,
+): Promise<EntitlementState> {
+  if (!isNativeIos()) return state;
+  try {
+    const res = await OmniBilling.checkActiveEntitlements();
+    const hasLifetime = res.activeProductIds.includes(MONETIZATION_CONFIG.PRODUCTS.PRO_LIFETIME);
+    if (res.isPro || hasLifetime) {
+      return {
+        ...state,
+        isPro: true,
+        isLifetime: hasLifetime || state.isLifetime,
+      };
+    }
+  } catch {
+    // Non-fatal offline
+  }
+  return state;
+}
+
 export async function restoreStorePurchases(
   state: EntitlementState,
 ): Promise<EntitlementState> {
