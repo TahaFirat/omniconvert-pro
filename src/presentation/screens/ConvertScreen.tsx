@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -62,8 +62,6 @@ export const ConvertScreen: React.FC = () => {
     removeSelectedInput,
     moveSelectedInput,
     clearSelectedInputs,
-    pendingPresetLaunch,
-    consumePendingPresetLaunch,
     openWorkspace,
     showToast,
   } = useApp();
@@ -75,16 +73,6 @@ export const ConvertScreen: React.FC = () => {
   const [category, setCategory] = useState<ToolCategory>('all');
   const [previewItem, setPreviewItem] = useState<PreviewTarget | null>(null);
   const [renameTarget, setRenameTarget] = useState<{ id: string; name: string } | null>(null);
-
-  useEffect(() => {
-    if (!pendingPresetLaunch) return;
-    openWorkspace({
-      toolId: 'universal',
-      target: pendingPresetLaunch.targetFormat,
-      options: pendingPresetLaunch.options,
-    });
-    consumePendingPresetLaunch();
-  }, [pendingPresetLaunch, consumePendingPresetLaunch, openWorkspace]);
 
   const visibleTools = useMemo(() => {
     if (category === 'all') return GUIDED_TOOLS;

@@ -20,6 +20,7 @@ export const SettingsScreen: React.FC = () => {
     entitlements,
     setPaywallOpen,
     restorePurchases,
+    manageSubscriptions,
     cacheBytes,
     clearTempCache,
     resetAllLocalData,
@@ -104,6 +105,20 @@ export const SettingsScreen: React.FC = () => {
             </div>
           )}
 
+          {entitlements.isPro && !entitlements.isLifetime && (
+            <button
+              type="button"
+              className="ios-row ios-row-interactive"
+              data-testid="manage-subscription-btn"
+              onClick={() => void manageSubscriptions()}
+            >
+              <span style={{ fontWeight: 500, fontSize: '0.94rem', color: 'var(--accent)' }}>
+                {dict.settings.manageSubscription}
+              </span>
+              <ChevronRight size={17} color="var(--text-muted)" />
+            </button>
+          )}
+
           {!entitlements.isLifetime && (
             <button
               type="button"
@@ -112,7 +127,7 @@ export const SettingsScreen: React.FC = () => {
               onClick={() => setPaywallOpen(true)}
             >
               <span style={{ fontWeight: 500, fontSize: '0.94rem', color: 'var(--accent)' }}>
-                {dict.settings.managePlan}
+                {entitlements.isPro ? dict.settings.upgradeLifetime : dict.settings.managePlan}
               </span>
               <ChevronRight size={17} color="var(--text-muted)" />
             </button>

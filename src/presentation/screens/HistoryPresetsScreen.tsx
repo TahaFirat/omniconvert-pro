@@ -255,12 +255,20 @@ export const HistoryPresetsScreen: React.FC = () => {
                     </div>
                   </div>
                   <div style={{ textAlign: 'right', flexShrink: 0 }}>
-                    <div style={{ fontSize: '0.8rem', fontWeight: 500 }}>
-                      {formatFileSize(rec.outputBytes)}
-                    </div>
-                    <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: 1 }}>
-                      {dict.badges.localShort}
-                    </div>
+                    {rec.status === 'failed' ? (
+                      <span className="tag tag-danger">{dict.queue.statusFailed}</span>
+                    ) : rec.status === 'cancelled' ? (
+                      <span className="tag tag-warn">{dict.queue.statusCancelled}</span>
+                    ) : (
+                      <>
+                        <div style={{ fontSize: '0.8rem', fontWeight: 500 }}>
+                          {formatFileSize(rec.outputBytes)}
+                        </div>
+                        <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: 1 }}>
+                          {dict.badges.localShort}
+                        </div>
+                      </>
+                    )}
                   </div>
                 </div>
               );

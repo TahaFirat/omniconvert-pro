@@ -45,7 +45,7 @@ export const localDb = {
     return safeReadJson<PersistedSettings>(KEYS.SETTINGS, {
       offlineOnlyMode: false,
       defaultStripExif: true,
-      theme: 'dark',
+      theme: 'system',
       locale: defaultLocale,
     });
   },

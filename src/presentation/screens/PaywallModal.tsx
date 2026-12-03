@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, X } from 'lucide-react';
+import { Check, Sparkles, X } from 'lucide-react';
 import { useApp } from '../../application/AppContext';
 import { APP_CONFIG, MONETIZATION_CONFIG } from '../../core/constants';
 import { PRO_PLAN_PRODUCTS } from '../../domain/entities/billing';
@@ -19,10 +19,12 @@ export const PaywallModal: React.FC = () => {
   const [selectedId, setSelectedId] = useState<string>(MONETIZATION_CONFIG.PRODUCTS.PRO_YEARLY);
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [infoText, setInfoText] = useState<string | null>(null);
 
   useEffect(() => {
     if (!paywallOpen) {
       setErrorText(null);
+      setInfoText(null);
       return;
     }
     void refreshStorePrices();
@@ -40,12 +42,33 @@ export const PaywallModal: React.FC = () => {
   const handleContinue = async () => {
     setBusy(true);
     setErrorText(null);
+    setInfoText(null);
     try {
       const res = await buyProduct(selectedId);
       if (res.purchased) {
         setPaywallOpen(false);
+      } else if (res.pending) {
+        setInfoText(dict.paywall.purchasePending);
       } else if (res.errorMessage) {
         setErrorText(res.errorMessage);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRestore = async () => {
+    setBusy(true);
+    setErrorText(null);
+    setInfoText(null);
+    try {
+      const res = await restorePurchases();
+      if (res.restored) {
+        setPaywallOpen(false);
+      } else if (res.errorMessage) {
+        setErrorText(res.errorMessage);
+      } else {
+        setInfoText(dict.settings.restoreEmpty);
       }
     } finally {
       setBusy(false);
@@ -86,6 +109,27 @@ export const PaywallModal: React.FC = () => {
         </div>
 
         <div className="modal-sheet-body">
+          {/* Clean Launch Campaign Banner (100% App Store Guideline 3.1.2 compliant, matches live StoreKit prices) */}
+          <div
+            data-testid="paywall-campaign-banner"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 6,
+              padding: '7px 12px',
+              borderRadius: 'var(--radius-sm)',
+              background: 'var(--accent-soft)',
+              color: 'var(--accent)',
+              fontSize: '0.78rem',
+              fontWeight: 700,
+              textAlign: 'center',
+            }}
+          >
+            <Sparkles size={14} strokeWidth={2.3} style={{ flexShrink: 0 }} />
+            <span>{dict.paywall.campaignBanner}</span>
+          </div>
+
           {/* Clean 4-Point Pro Benefits (Compact zero-clip fit) */}
           <div className="ios-group" style={{ background: 'var(--sheet-card)' }}>
             {features.map((feat) => (
@@ -124,6 +168,7 @@ export const PaywallModal: React.FC = () => {
                   onClick={() => {
                     setSelectedId(plan.productId);
                     setErrorText(null);
+                    setInfoText(null);
                   }}
                   style={{
                     width: '100%',
@@ -189,6 +234,24 @@ export const PaywallModal: React.FC = () => {
             </div>
           )}
 
+          {infoText && (
+            <div
+              role="status"
+              style={{
+                padding: '9px 12px',
+                borderRadius: 'var(--radius-sm)',
+                background: 'var(--accent-soft)',
+                color: 'var(--accent)',
+                fontSize: '0.8rem',
+                fontWeight: 600,
+                lineHeight: 1.4,
+                textAlign: 'center',
+              }}
+            >
+              {infoText}
+            </div>
+          )}
+
           <button
             type="button"
             className="btn btn-primary btn-lg"
@@ -203,8 +266,9 @@ export const PaywallModal: React.FC = () => {
           <button
             type="button"
             className="btn btn-ghost"
+            disabled={busy}
             data-testid="paywall-restore-btn"
-            onClick={() => void restorePurchases()}
+            onClick={() => void handleRestore()}
             style={{ width: '100%', minHeight: 38, padding: '6px 12px', fontSize: '0.88rem' }}
           >
             {dict.paywall.restorePurchases}

@@ -18,17 +18,18 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { unzipSync } from 'fflate';
 import { useApp } from '../../application/AppContext';
 import { interpolate } from '../../core/i18n';
 import type { ConversionOutput } from '../../domain/entities/job';
-import { convertArchiveLocally } from '../../infrastructure/local/localArchiveConverter';
+import { convertArchiveLocally, safeUnzip } from '../../infrastructure/local/localArchiveConverter';
 import { convertDataLocally } from '../../infrastructure/local/localDataConverter';
 import { renderPdfPageToDataUrl } from '../../infrastructure/local/pdfPreviewEngine';
 import {
   isNativeIos,
+  OmniNativeEngine,
   openNativeQuickLook,
   shareOrDownloadOutput,
+  uint8ToBase64,
 } from '../../infrastructure/native/omniNativeBridge';
 import { formatFileSize } from './formatBytes';
 import { RenameFileModal } from './RenameFileModal';
@@ -115,11 +116,17 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   const [loadingContent, setLoadingContent] = useState(false);
   const [copied, setCopied] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
+  const [shareBusy, setShareBusy] = useState(false);
+  const [nativeImgDataUrl, setNativeImgDataUrl] = useState<string | null>(null);
 
   const ext = item ? inferExt(item.fileName, item.formatId) : '';
+  const isNativeOnlyImage = Boolean(
+    item && ['heic', 'heif', 'dng', 'cr2', 'nef', 'arw', 'tiff'].includes(ext),
+  );
   const isImage = Boolean(
     item &&
       (item.mime.startsWith('image/') ||
+        isNativeOnlyImage ||
         ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'ico', 'svg'].includes(ext)),
   );
   const isVideo = Boolean(
@@ -148,6 +155,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
     setCopied(false);
     setResolvedText(item?.previewText ?? null);
     setArchiveList(null);
+    setNativeImgDataUrl(null);
   }, [item]);
 
   useEffect(() => {
@@ -155,10 +163,39 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
       setObjectUrl(null);
       return;
     }
+    if (isNativeOnlyImage) {
+      setObjectUrl(null);
+      if (!isNativeIos()) return;
+      let cancelled = false;
+      setLoadingContent(true);
+      void item.blob
+        .arrayBuffer()
+        .then((buf) => uint8ToBase64(new Uint8Array(buf)))
+        .then((base64Data) =>
+          OmniNativeEngine.convertImage({
+            base64Data,
+            sourceFormat: ext,
+            targetFormat: 'jpg',
+            quality: 82,
+            maxDimension: 1400,
+            stripExif: false,
+          }),
+        )
+        .then((res) => {
+          if (!cancelled) setNativeImgDataUrl(`data:${res.mime};base64,${res.base64Data}`);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setLoadingContent(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
     const url = URL.createObjectURL(item.blob);
     setObjectUrl(url);
     return () => URL.revokeObjectURL(url);
-  }, [item, isImage, isVideo, isAudio]);
+  }, [item, isImage, isVideo, isAudio, isNativeOnlyImage, ext]);
 
   useEffect(() => {
     if (!canCompareImage || !item?.originalBlob) {
@@ -204,7 +241,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
       try {
         if (isArchive) {
           const bytes = new Uint8Array(await item.blob!.arrayBuffer());
-          const unzipped = unzipSync(bytes);
+          const unzipped = safeUnzip(bytes);
           const entries = Object.entries(unzipped)
             .filter(([name]) => !name.endsWith('/'))
             .slice(0, 150)
@@ -253,6 +290,20 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
     item.originalSizeBytes && item.originalSizeBytes > 0
       ? Math.round(((item.originalSizeBytes - item.sizeBytes) / item.originalSizeBytes) * 100)
       : null;
+
+  const effectiveImgUrl = nativeImgDataUrl ?? objectUrl;
+
+  const handleShareOrSave = async () => {
+    if (!item.blob || shareBusy) return;
+    setShareBusy(true);
+    try {
+      await shareOrDownloadOutput(item.blob, item.fileName);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Dosya paylaşılamadı');
+    } finally {
+      setShareBusy(false);
+    }
+  };
 
   const handleCopyText = async () => {
     if (!resolvedText) return;
@@ -393,7 +444,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
           }}
         >
           {/* Image Full-Screen Viewer (with Optional Interactive Before/After Split Comparison!) */}
-          {isImage && objectUrl && compareMode && originalImgUrl ? (
+          {isImage && effectiveImgUrl && compareMode && originalImgUrl ? (
             <div style={{ width: '100%', maxWidth: 640, display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div
                 style={{
@@ -405,7 +456,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                 }}
               >
                 <img
-                  src={objectUrl}
+                  src={effectiveImgUrl}
                   alt={item.fileName}
                   style={{ width: '100%', maxHeight: '62dvh', objectFit: 'contain', display: 'block' }}
                 />
@@ -478,9 +529,9 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
             </div>
           ) : (
             isImage &&
-            objectUrl && (
+            effectiveImgUrl && (
               <img
-                src={objectUrl}
+                src={effectiveImgUrl}
                 alt={item.fileName}
                 onLoad={(e) =>
                   setImgDims({
@@ -606,7 +657,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
             </div>
           )}
 
-          {!loadingContent && !isImage && !isVideo && !isAudio && !isPdf && !archiveList && resolvedText === null && (
+          {!loadingContent && !isPdf && !archiveList && resolvedText === null && ((!isImage && !isVideo && !isAudio) || (isImage && !effectiveImgUrl)) && (
             <div className="card" style={{ marginTop: 24, textAlign: 'center', padding: 24 }}>
               <p style={{ margin: 0, fontSize: '0.92rem', color: 'var(--text-muted)', lineHeight: 1.5 }}>
                 {dict.preview.noInlinePreview}
@@ -682,7 +733,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
             </div>
           )}
 
-          {isImage && objectUrl && !compareMode && (
+          {isImage && effectiveImgUrl && !compareMode && (
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 12 }}>
               <button
                 type="button"
@@ -745,18 +796,20 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => void shareOrDownloadOutput(item.blob!, item.fileName)}
+                disabled={shareBusy}
+                onClick={() => void handleShareOrSave()}
               >
                 <Share2 size={18} />
-                <span>{dict.queue.share}</span>
+                <span>{shareBusy ? '...' : dict.queue.share}</span>
               </button>
               <button
                 type="button"
                 className="btn btn-secondary"
-                onClick={() => void shareOrDownloadOutput(item.blob!, item.fileName)}
+                disabled={shareBusy}
+                onClick={() => void handleShareOrSave()}
               >
                 <Download size={18} />
-                <span>{dict.queue.save}</span>
+                <span>{shareBusy ? '...' : dict.queue.save}</span>
               </button>
             </div>
           )}

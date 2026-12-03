@@ -54,6 +54,7 @@ export async function runConversionJob(
   const totalSteps = job.plan.steps.length;
   let currentBlob: Blob = job.file;
   let currentFileName = job.file.name;
+  let finalFormatId = job.targetFormat;
   let finalMime = getFormatDescriptor(job.targetFormat)?.mime ?? 'application/octet-stream';
   let previewText: string | undefined;
   let cloudWiped = false;
@@ -110,9 +111,15 @@ export async function runConversionJob(
       currentBlob = localRes.blob;
       finalMime = localRes.mime;
       previewText = localRes.previewText;
+      if (localRes.outputFormatOverride && i === totalSteps - 1) {
+        finalFormatId = localRes.outputFormatOverride;
+      }
     }
 
-    currentFileName = buildOutputFileName(job.file.name, step.target);
+    currentFileName = buildOutputFileName(
+      job.file.name,
+      i === totalSteps - 1 ? finalFormatId : step.target,
+    );
     callbacks.onProgress(
       Math.min(98, Math.round(((i + 1) / totalSteps) * 100)),
       hopLabel,
@@ -128,9 +135,9 @@ export async function runConversionJob(
 
   return {
     output: {
-      fileName: buildOutputFileName(job.file.name, job.targetFormat, job.options.customOutputName),
+      fileName: buildOutputFileName(job.file.name, finalFormatId, job.options.customOutputName),
       mime: finalMime,
-      formatId: job.targetFormat,
+      formatId: finalFormatId,
       sizeBytes: currentBlob.size,
       blob: currentBlob,
       previewText,

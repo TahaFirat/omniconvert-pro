@@ -12,6 +12,7 @@ public class OmniBillingPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "purchaseProduct", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "restorePurchases", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "checkActiveEntitlements", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "showManageSubscriptions", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "requestAppStoreReview", returnType: CAPPluginReturnPromise)
     ]
 
@@ -19,11 +20,16 @@ public class OmniBillingPlugin: CAPPlugin, CAPBridgedPlugin {
     private var cachedProducts: [String: Product] = [:]
 
     override public func load() {
-        // StoreKit 2 recommended transaction observer for interrupted / Ask-to-Buy / renewal transactions
-        updatesTask = Task.detached {
+        // StoreKit 2 transaction observer for renewals, Ask-to-Buy approvals, and revocations
+        updatesTask = Task.detached { [weak self] in
             for await verification in Transaction.updates {
                 if case .verified(let transaction) = verification {
                     await transaction.finish()
+                    if let snapshot = await self?.computeCurrentEntitlements() {
+                        await MainActor.run {
+                            self?.notifyListeners("entitlementsUpdated", data: snapshot)
+                        }
+                    }
                 }
             }
         }
@@ -31,6 +37,49 @@ public class OmniBillingPlugin: CAPPlugin, CAPBridgedPlugin {
 
     deinit {
         updatesTask?.cancel()
+    }
+
+    /// Evaluates verified active StoreKit 2 entitlements (excluding revoked or expired transactions).
+    private func computeCurrentEntitlements() async -> [String: Any] {
+        var activeIds: [String] = []
+        var isPro = false
+        var isLifetime = false
+        var maxExpiresAtMs: Double = 0
+        let now = Date()
+
+        for await verification in Transaction.currentEntitlements {
+            if case .verified(let transaction) = verification {
+                if transaction.revocationDate != nil {
+                    continue
+                }
+                if let exp = transaction.expirationDate, exp <= now {
+                    continue
+                }
+                activeIds.append(transaction.productID)
+                if transaction.productID.contains(".pro.") {
+                    isPro = true
+                }
+                if transaction.productID.hasSuffix(".lifetime") {
+                    isLifetime = true
+                }
+                if let exp = transaction.expirationDate {
+                    let ms = exp.timeIntervalSince1970 * 1000.0
+                    if ms > maxExpiresAtMs {
+                        maxExpiresAtMs = ms
+                    }
+                }
+            }
+        }
+
+        var payload: [String: Any] = [
+            "isPro": isPro,
+            "isLifetime": isLifetime,
+            "activeProductIds": activeIds
+        ]
+        if maxExpiresAtMs > 0 && !isLifetime {
+            payload["expiresAtMs"] = maxExpiresAtMs
+        }
+        return payload
     }
 
     /// Fetches live localized product metadata & displayPrice (TRY / USD / EUR) directly from App Store.
@@ -106,11 +155,15 @@ public class OmniBillingPlugin: CAPPlugin, CAPBridgedPlugin {
                     switch verification {
                     case .verified(let transaction):
                         await transaction.finish()
-                        call.resolve([
+                        var res: [String: Any] = [
                             "success": true,
                             "transactionId": String(transaction.id),
                             "productId": transaction.productID
-                        ])
+                        ]
+                        if let exp = transaction.expirationDate {
+                            res["expiresAtMs"] = exp.timeIntervalSince1970 * 1000.0
+                        }
+                        call.resolve(res)
                     case .unverified(_, let error):
                         call.reject("Satın alma doğrulanamadı: \(error.localizedDescription)")
                     }
@@ -146,25 +199,11 @@ public class OmniBillingPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    /// Silent launch-time entitlement sync (no Apple ID password prompt).
+    /// Silent launch-time & foreground entitlement sync (no Apple ID password prompt).
     @objc public func checkActiveEntitlements(_ call: CAPPluginCall) {
         Task { @MainActor in
-            var activeIds: [String] = []
-            var isPro = false
-            for await verification in Transaction.currentEntitlements {
-                if case .verified(let transaction) = verification {
-                    if transaction.revocationDate == nil {
-                        activeIds.append(transaction.productID)
-                        if transaction.productID.contains(".pro.") {
-                            isPro = true
-                        }
-                    }
-                }
-            }
-            call.resolve([
-                "isPro": isPro,
-                "activeProductIds": activeIds
-            ])
+            let snapshot = await self.computeCurrentEntitlements()
+            call.resolve(snapshot)
         }
     }
 
@@ -173,26 +212,31 @@ public class OmniBillingPlugin: CAPPlugin, CAPBridgedPlugin {
         Task { @MainActor in
             do {
                 try await AppStore.sync()
-                var restoredIds: [String] = []
-                var isPro = false
-
-                for await verification in Transaction.currentEntitlements {
-                    if case .verified(let transaction) = verification {
-                        if transaction.revocationDate == nil {
-                            restoredIds.append(transaction.productID)
-                            if transaction.productID.contains(".pro.") {
-                                isPro = true
-                            }
-                        }
-                    }
-                }
-
-                call.resolve([
-                    "isPro": isPro,
-                    "restoredProductIds": restoredIds
-                ])
+                let snapshot = await self.computeCurrentEntitlements()
+                var out = snapshot
+                out["restoredProductIds"] = snapshot["activeProductIds"] ?? []
+                call.resolve(out)
             } catch {
                 call.reject("Satın alımlar geri yüklenemedi: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Opens Apple's native Manage Subscriptions sheet directly inside the app.
+    @objc public func showManageSubscriptions(_ call: CAPPluginCall) {
+        Task { @MainActor in
+            guard let scene = self.bridge?.viewController?.view.window?.windowScene
+                ?? UIApplication.shared.connectedScenes.first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene else {
+                call.resolve(["presented": false])
+                return
+            }
+            do {
+                try await AppStore.showManageSubscriptions(in: scene)
+                let snapshot = await self.computeCurrentEntitlements()
+                self.notifyListeners("entitlementsUpdated", data: snapshot)
+                call.resolve(["presented": true])
+            } catch {
+                call.reject("Abonelik yönetim ekranı açılamadı: \(error.localizedDescription)")
             }
         }
     }

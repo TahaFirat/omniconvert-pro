@@ -1,6 +1,7 @@
 import { gunzipSync, gzipSync, unzipSync, zipSync } from 'fflate';
 import { SECURITY_GUARDS } from '../../core/constants';
 import { OmniError, ZipBombError } from '../../core/errors';
+import { decodeHtmlAndXmlEntities } from '../../core/textUtils';
 
 /**
  * Validates archive entries against zip-bomb attacks:
@@ -21,7 +22,6 @@ export function guardAgainstZipBomb(
 
   let totalUncompressed = 0;
   for (const key of keys) {
-    // Path traversal guard
     if (key.includes('..') || key.startsWith('/') || key.startsWith('\\')) {
       throw new ZipBombError(`Unsafe archive entry path detected: ${key}`);
     }
@@ -42,9 +42,48 @@ export function guardAgainstZipBomb(
 }
 
 /**
- * Safe unzip helper with pre-filter + post-check zip-bomb enforcement.
+ * Detects whether a ZIP buffer contains encrypted entries (general-purpose bit 0 set).
+ */
+function isZipEncrypted(zipBytes: Uint8Array): boolean {
+  let offset = 0;
+  const scanLimit = Math.min(zipBytes.byteLength, 65_536);
+  while (offset + 30 <= scanLimit) {
+    if (
+      zipBytes[offset] === 0x50 &&
+      zipBytes[offset + 1] === 0x4b &&
+      zipBytes[offset + 2] === 0x03 &&
+      zipBytes[offset + 3] === 0x04
+    ) {
+      const gpFlag = zipBytes[offset + 6] | (zipBytes[offset + 7] << 8);
+      if ((gpFlag & 0x0001) !== 0) return true;
+      const compSize =
+        (zipBytes[offset + 18] |
+          (zipBytes[offset + 19] << 8) |
+          (zipBytes[offset + 20] << 16) |
+          (zipBytes[offset + 21] << 24)) >>> 0;
+      const nameLen = zipBytes[offset + 26] | (zipBytes[offset + 27] << 8);
+      const extraLen = zipBytes[offset + 28] | (zipBytes[offset + 29] << 8);
+      const next = offset + 30 + nameLen + extraLen + compSize;
+      if (next <= offset || next >= scanLimit) break;
+      offset = next;
+    } else {
+      offset++;
+    }
+  }
+  return false;
+}
+
+/**
+ * Safe unzip helper with encryption detection + pre-filter + post-check zip-bomb enforcement.
  */
 export function safeUnzip(zipBytes: Uint8Array): Record<string, Uint8Array> {
+  if (isZipEncrypted(zipBytes)) {
+    throw new OmniError(
+      'ENCRYPTED_ZIP_UNSUPPORTED',
+      'Şifreli ZIP arşivleri şu an cihaz içinde açılamıyor. Lütfen şifresiz bir arşiv kullanın.',
+    );
+  }
+
   let entryCount = 0;
   let runningTotal = 0;
 
@@ -74,25 +113,45 @@ export function safeUnzip(zipBytes: Uint8Array): Record<string, Uint8Array> {
 }
 
 /**
- * Minimal pure-TS POSIX USTAR TAR encoder.
+ * Truncates a string safely so its UTF-8 encoding NEVER exceeds `maxBytes` (critical for 100-byte TAR headers!).
+ */
+function truncateUtf8Bytes(input: string, maxBytes: number): Uint8Array {
+  const encoder = new TextEncoder();
+  const full = encoder.encode(input);
+  if (full.byteLength <= maxBytes) return full;
+
+  let out = '';
+  let used = 0;
+  for (const ch of Array.from(input)) {
+    const chBytes = encoder.encode(ch);
+    if (used + chBytes.byteLength > maxBytes) break;
+    out += ch;
+    used += chBytes.byteLength;
+  }
+  return encoder.encode(out);
+}
+
+/**
+ * Pure-TS POSIX USTAR TAR encoder (UTF-8 byte-length safe so Turkish filenames never corrupt headers!).
  */
 export function createTarBytes(entries: Record<string, Uint8Array>): Uint8Array {
   const chunks: Uint8Array[] = [];
   const encoder = new TextEncoder();
 
   for (const [rawName, data] of Object.entries(entries)) {
-    const safeName = rawName.replace(/^\/+/, '').slice(0, 99);
+    const cleanName = rawName.replace(/^\/+/, '');
+    const nameBytes = truncateUtf8Bytes(cleanName, 99);
     const header = new Uint8Array(512);
-    header.set(encoder.encode(safeName), 0);
-    header.set(encoder.encode('0000644\0'), 100); // mode
-    header.set(encoder.encode('0000000\0'), 108); // uid
-    header.set(encoder.encode('0000000\0'), 116); // gid
+    header.set(nameBytes, 0);
+    header.set(encoder.encode('0000644\0'), 100);
+    header.set(encoder.encode('0000000\0'), 108);
+    header.set(encoder.encode('0000000\0'), 116);
     const sizeOctal = data.byteLength.toString(8).padStart(11, '0') + '\0';
     header.set(encoder.encode(sizeOctal), 124);
     const mtimeOctal = Math.floor(Date.now() / 1000).toString(8).padStart(11, '0') + '\0';
     header.set(encoder.encode(mtimeOctal), 136);
-    header.fill(0x20, 148, 156); // checksum spaces
-    header[156] = 0x30; // regular file '0'
+    header.fill(0x20, 148, 156);
+    header[156] = 0x30;
     header.set(encoder.encode('ustar\0'), 257);
     header.set(encoder.encode('00'), 263);
 
@@ -107,7 +166,6 @@ export function createTarBytes(entries: Record<string, Uint8Array>): Uint8Array 
     if (pad > 0) chunks.push(new Uint8Array(pad));
   }
 
-  // Two 512-byte zero blocks terminate a TAR stream
   chunks.push(new Uint8Array(1024));
 
   const totalLen = chunks.reduce((s, c) => s + c.byteLength, 0);
@@ -121,7 +179,7 @@ export function createTarBytes(entries: Record<string, Uint8Array>): Uint8Array 
 }
 
 /**
- * Minimal pure-TS POSIX USTAR TAR parser with zip-bomb & traversal guards.
+ * Pure-TS POSIX USTAR TAR parser with USTAR prefix reconstruction + zip-bomb & path traversal guards.
  */
 export function parseTarBytes(tarBytes: Uint8Array): Record<string, Uint8Array> {
   const decoder = new TextDecoder();
@@ -133,21 +191,24 @@ export function parseTarBytes(tarBytes: Uint8Array): Record<string, Uint8Array> 
     const header = tarBytes.subarray(offset, offset + 512);
     if (header.every((b) => b === 0)) break;
 
-    const nameRaw = decoder.decode(header.subarray(0, 100)).replace(/\0.*$/, '');
+    const namePart = decoder.decode(header.subarray(0, 100)).replace(/\0.*$/, '');
+    const prefixPart = decoder.decode(header.subarray(345, 500)).replace(/\0.*$/, '');
+    const fullName = prefixPart ? `${prefixPart}/${namePart}` : namePart;
+
     const sizeOctal = decoder.decode(header.subarray(124, 136)).replace(/\0.*$/, '').trim();
     const size = parseInt(sizeOctal, 8) || 0;
     const typeFlag = header[156];
 
     offset += 512;
     if (size > 0 && (typeFlag === 0x30 || typeFlag === 0)) {
-      if (nameRaw.includes('..') || nameRaw.startsWith('/')) {
-        throw new ZipBombError(`Unsafe TAR entry rejected: ${nameRaw}`);
+      if (fullName.includes('..') || fullName.startsWith('/') || fullName.startsWith('\\')) {
+        throw new ZipBombError(`Unsafe TAR entry rejected: ${fullName}`);
       }
       totalSize += size;
       if (totalSize > SECURITY_GUARDS.MAX_ARCHIVE_UNCOMPRESSED_BYTES) {
         throw new ZipBombError('TAR archive uncompressed size cap exceeded.');
       }
-      entries[nameRaw] = tarBytes.slice(offset, offset + size);
+      entries[fullName] = tarBytes.slice(offset, offset + size);
     }
     const padded = Math.ceil(size / 512) * 512;
     offset += padded;
@@ -156,14 +217,82 @@ export function parseTarBytes(tarBytes: Uint8Array): Record<string, Uint8Array> 
 }
 
 /**
- * Bundles multiple completed outputs into a single ZIP file locally.
+ * Resolves EPUB chapters in TRUE OPF <spine> reading order (falls back to natural numeric filename order).
+ */
+function resolveEpubChapterOrder(entries: Record<string, Uint8Array>): string[] {
+  const decoder = new TextDecoder();
+  const entryKeys = Object.keys(entries);
+
+  try {
+    let opfPath = '';
+    if (entries['META-INF/container.xml']) {
+      const containerXml = decoder.decode(entries['META-INF/container.xml']);
+      const rootMatch = containerXml.match(/full-path\s*=\s*["']([^"']+)["']/i);
+      if (rootMatch) opfPath = rootMatch[1];
+    }
+    if (!opfPath) {
+      opfPath = entryKeys.find((k) => /\.opf$/i.test(k)) ?? '';
+    }
+
+    if (opfPath && entries[opfPath]) {
+      const opfXml = decoder.decode(entries[opfPath]);
+      const opfDir = opfPath.includes('/') ? opfPath.slice(0, opfPath.lastIndexOf('/') + 1) : '';
+
+      const idToHref = new Map<string, string>();
+      const itemRegex = /<item\b([^>]+)\/?>/gi;
+      let m: RegExpExecArray | null;
+      while ((m = itemRegex.exec(opfXml)) !== null) {
+        const attrs = m[1];
+        const idM = attrs.match(/\bid\s*=\s*["']([^"']+)["']/i);
+        const hrefM = attrs.match(/\bhref\s*=\s*["']([^"']+)["']/i);
+        if (idM && hrefM) {
+          const decodedHref = decodeURIComponent(hrefM[1].split('#')[0]);
+          idToHref.set(idM[1], opfDir + decodedHref);
+        }
+      }
+
+      const ordered: string[] = [];
+      const itemrefRegex = /<itemref\b[^>]*\bidref\s*=\s*["']([^"']+)["'][^>]*\/?>/gi;
+      while ((m = itemrefRegex.exec(opfXml)) !== null) {
+        const target = idToHref.get(m[1]);
+        if (target && entries[target]) {
+          ordered.push(target);
+        }
+      }
+      if (ordered.length > 0) return ordered;
+    }
+  } catch {
+    // Fall back to natural numeric sort below
+  }
+
+  return entryKeys
+    .filter((k) => /\.(x?html?|htm)$/i.test(k))
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+}
+
+function escapeHtmlBasic(str: string): string {
+  return str
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
+}
+
+/**
+ * Bundles multiple completed outputs into a single ZIP file locally (handles duplicate names cleanly).
  */
 export async function bundleFilesAsZip(
   files: Array<{ name: string; blob: Blob }>,
 ): Promise<Blob> {
   const map: Record<string, Uint8Array> = {};
+  const seen = new Map<string, number>();
   for (const f of files) {
-    const safeName = f.name.replace(/[^a-zA-Z0-9._\-\s()]/g, '_');
+    let safeName = f.name.replace(/[\\/:*?"<>|]/g, '_').trim() || 'dosya';
+    const count = seen.get(safeName) ?? 0;
+    seen.set(safeName, count + 1);
+    if (count > 0) {
+      const dot = safeName.lastIndexOf('.');
+      safeName = dot > 0 ? `${safeName.slice(0, dot)}_${count + 1}${safeName.slice(dot)}` : `${safeName}_${count + 1}`;
+    }
     map[safeName] = new Uint8Array(await f.blob.arrayBuffer());
   }
   const zipped = zipSync(map, { level: 6 });
@@ -196,25 +325,30 @@ export async function convertArchiveLocally(
     }
   }
 
-  // EPUB -> Plain Text or HTML (Tier 2 ZIP-based extraction)
+  // EPUB -> Plain Text or HTML (OPF <spine> reading order + full HTML entity decoding!)
   if (sourceFormat === 'epub' && (targetFormat === 'txt' || targetFormat === 'html')) {
     const entries = safeUnzip(inputBytes);
     const decoder = new TextDecoder();
-    const htmlKeys = Object.keys(entries)
-      .filter((k) => /\.(x?html?|htm)$/i.test(k))
-      .sort();
+    const htmlKeys = resolveEpubChapterOrder(entries);
     const chunks = htmlKeys.map((k) => {
       const html = decoder.decode(entries[k]);
-      return html
+      const stripped = html
         .replace(/<style[\s\S]*?<\/style>/gi, '')
         .replace(/<script[\s\S]*?<\/script>/gi, '')
-        .replace(/<[^>]+>/g, ' ')
-        .replace(/\s+/g, ' ')
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<\/(p|div|h[1-6]|li)>/gi, '\n')
+        .replace(/<[^>]+>/g, ' ');
+      return decodeHtmlAndXmlEntities(stripped)
+        .replace(/[ \t]+/g, ' ')
+        .replace(/\n{3,}/g, '\n\n')
         .trim();
     });
     const text = chunks.filter(Boolean).join('\n\n');
     if (targetFormat === 'html') {
-      const body = chunks.filter(Boolean).map((p) => `<p>${p}</p>`).join('\n');
+      const body = chunks
+        .filter(Boolean)
+        .map((p) => `<p>${escapeHtmlBasic(p).replace(/\n/g, '<br>')}</p>`)
+        .join('\n');
       const htmlDoc = `<!doctype html><html><head><meta charset="utf-8"><style>body{font-family:-apple-system,sans-serif;max-width:740px;margin:2rem auto;padding:0 1rem;line-height:1.6}</style></head><body>${body}</body></html>`;
       return {
         blob: new Blob([htmlDoc], { type: 'text/html;charset=utf-8' }),
@@ -231,7 +365,7 @@ export async function convertArchiveLocally(
 
   // CBZ -> ZIP
   if (sourceFormat === 'cbz' && targetFormat === 'zip') {
-    safeUnzip(inputBytes); // validate integrity & zip-bomb check
+    safeUnzip(inputBytes);
     const copy = new Uint8Array(inputBytes.byteLength);
     copy.set(inputBytes);
     return { blob: new Blob([copy], { type: 'application/zip' }), mime: 'application/zip' };

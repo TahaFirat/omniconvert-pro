@@ -1,5 +1,6 @@
 import { degrees, PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
+import { zipSync } from 'fflate';
 import { OmniError } from '../../core/errors';
 import type { ConversionOptions } from '../../domain/entities/job';
 import { convertImageLocally } from './localImageConverter';
@@ -8,9 +9,52 @@ import {
   stripJpegMetadataLossless,
   stripPngMetadataLossless,
 } from './losslessMetadataStripper';
-import { extractPdfTextLocally, renderPdfPageToImageBlob } from './pdfPreviewEngine';
+import { extractPdfTextLocally, renderPdfPagesToImageBlobs } from './pdfPreviewEngine';
 import { loadBundledFontBytes } from './pdfTextEditorEngine';
 import { base64ToUint8, isNativeIos, OmniNativeEngine, uint8ToBase64 } from '../native/omniNativeBridge';
+
+/**
+ * Loads a PDFDocument cleanly, using Apple PDFKit `unlockPdf` on iOS when a password is provided.
+ */
+async function loadPdfDocumentSafely(
+  pdfBytes: Uint8Array,
+  password?: string,
+): Promise<PDFDocument> {
+  if (password?.trim() && isNativeIos()) {
+    try {
+      const b64 = await uint8ToBase64(pdfBytes);
+      const unlocked = await OmniNativeEngine.unlockPdf({
+        base64Data: b64,
+        password: password.trim(),
+      });
+      const unlockedBytes = base64ToUint8(unlocked.base64Data);
+      return await PDFDocument.load(unlockedBytes, { ignoreEncryption: true });
+    } catch (err) {
+      throw new OmniError(
+        'PDF_UNLOCK_FAILED',
+        err instanceof Error ? err.message : 'PDF şifresi doğrulanamadı.',
+      );
+    }
+  }
+  try {
+    return await PDFDocument.load(pdfBytes);
+  } catch {
+    // Owner-restricted PDFs (no user open password) still load safely with ignoreEncryption
+    try {
+      const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+      if (password?.trim() && !isNativeIos()) {
+        throw new OmniError(
+          'PDF_PASSWORD_IOS_REQUIRED',
+          'Şifreli PDF dosyalarının kilidi iPhone/iPad üzerinde Apple PDFKit ile açılır.',
+        );
+      }
+      return doc;
+    } catch (innerErr) {
+      if (innerErr instanceof OmniError) throw innerErr;
+      throw new OmniError('PDF_LOAD_FAILED', 'PDF dosyası açılamadı veya şifre korumalı.');
+    }
+  }
+}
 
 function stripPdfMetadata(pdfDoc: PDFDocument): void {
   pdfDoc.setTitle('');
@@ -457,7 +501,7 @@ export async function transformPdfLocally(
   options: ConversionOptions,
 ): Promise<{ blob: Blob; mime: string }> {
   const srcBytes = new Uint8Array(await pdfBlob.arrayBuffer());
-  const srcDoc = await PDFDocument.load(srcBytes, { ignoreEncryption: true });
+  const srcDoc = await loadPdfDocumentSafely(srcBytes, options.password);
   const totalPages = srcDoc.getPageCount();
   const selectedIndices = parsePageRange(options.pdfPageRange, totalPages);
 
@@ -492,13 +536,14 @@ export async function transformPdfLocally(
 export async function mergePdfsLocally(
   pdfBlobs: Blob[],
   stripMeta = true,
+  password?: string,
 ): Promise<{ blob: Blob; mime: string }> {
   const merged = await PDFDocument.create();
   if (stripMeta) stripPdfMetadata(merged);
 
   for (const blob of pdfBlobs) {
     const srcBytes = new Uint8Array(await blob.arrayBuffer());
-    const srcDoc = await PDFDocument.load(srcBytes, { ignoreEncryption: true });
+    const srcDoc = await loadPdfDocumentSafely(srcBytes, password);
     const pages = await merged.copyPages(srcDoc, srcDoc.getPageIndices());
     for (const p of pages) merged.addPage(p);
   }
@@ -522,7 +567,7 @@ export async function mergeMixedToPdfLocally(
   for (const item of items) {
     if (item.formatId === 'pdf') {
       const srcBytes = new Uint8Array(await item.blob.arrayBuffer());
-      const srcDoc = await PDFDocument.load(srcBytes, { ignoreEncryption: true });
+      const srcDoc = await loadPdfDocumentSafely(srcBytes, options.password);
       const pages = await merged.copyPages(srcDoc, srcDoc.getPageIndices());
       for (const p of pages) merged.addPage(p);
     } else {
@@ -537,13 +582,14 @@ export async function mergeMixedToPdfLocally(
 }
 
 /**
- * Renders PDF to PNG/JPG or extracts text / runs offline Vision OCR on-device.
+ * Renders PDF to PNG/JPG (ALL selected pages — single image for 1 page, clean ZIP bundle for multi-page PDFs!)
+ * or extracts digital text / runs offline Vision OCR on-device.
  */
 export async function convertPdfOutputLocally(
   inputBlob: Blob,
   targetFormat: string,
   options: ConversionOptions,
-): Promise<{ blob: Blob; mime: string; previewText?: string }> {
+): Promise<{ blob: Blob; mime: string; previewText?: string; outputFormatOverride?: string }> {
   if (isNativeIos()) {
     const bytes = new Uint8Array(await inputBlob.arrayBuffer());
     const base64Data = await uint8ToBase64(bytes);
@@ -553,6 +599,7 @@ export async function convertPdfOutputLocally(
         base64Data,
         sourceFormat: 'pdf',
         language: options.ocrLanguage,
+        password: options.password,
       });
       return {
         blob: new Blob([res.text], { type: 'text/plain;charset=utf-8' }),
@@ -562,20 +609,66 @@ export async function convertPdfOutputLocally(
     }
 
     if (targetFormat === 'png' || targetFormat === 'jpg') {
-      const res = await OmniNativeEngine.pdfToImages({
+      // Render first requested page and inspect total pageCount
+      const firstPageProbe = await OmniNativeEngine.pdfToImages({
         base64Data,
         targetFormat,
         dpi: options.dpi ?? 150,
+        pageNumber: 1,
+        password: options.password,
       });
-      const outBytes = base64ToUint8(res.base64Data);
-      const copy = new Uint8Array(outBytes.byteLength);
-      copy.set(outBytes);
-      return { blob: new Blob([copy], { type: res.mime }), mime: res.mime };
+      const totalPages = Math.max(1, firstPageProbe.pageCount ?? 1);
+      const selectedZeroBased = parsePageRange(options.pdfPageRange, totalPages).slice(0, 50);
+      const selectedOneBased = selectedZeroBased.map((i) => i + 1);
+
+      if (selectedOneBased.length === 1) {
+        const res =
+          selectedOneBased[0] === 1
+            ? firstPageProbe
+            : await OmniNativeEngine.pdfToImages({
+                base64Data,
+                targetFormat,
+                dpi: options.dpi ?? 150,
+                pageNumber: selectedOneBased[0],
+                password: options.password,
+              });
+        const outBytes = base64ToUint8(res.base64Data);
+        const copy = new Uint8Array(outBytes.byteLength);
+        copy.set(outBytes);
+        return { blob: new Blob([copy], { type: res.mime }), mime: res.mime };
+      }
+
+      // Multi-page PDF -> render EVERY selected page upright and pack into a clean ZIP archive (zero lost pages!)
+      const zipEntries: Record<string, Uint8Array> = {};
+      const padLen = String(totalPages).length;
+      for (const pageNum of selectedOneBased) {
+        const res =
+          pageNum === 1
+            ? firstPageProbe
+            : await OmniNativeEngine.pdfToImages({
+                base64Data,
+                targetFormat,
+                dpi: options.dpi ?? 150,
+                pageNumber: pageNum,
+                password: options.password,
+              });
+        const pageBytes = base64ToUint8(res.base64Data);
+        const label = `sayfa_${String(pageNum).padStart(Math.max(2, padLen), '0')}.${targetFormat}`;
+        zipEntries[label] = pageBytes;
+      }
+      const zipped = zipSync(zipEntries, { level: 3 });
+      const copy = new Uint8Array(zipped.byteLength);
+      copy.set(zipped);
+      return {
+        blob: new Blob([copy], { type: 'application/zip' }),
+        mime: 'application/zip',
+        outputFormatOverride: 'zip',
+      };
     }
   }
 
   if (targetFormat === 'txt') {
-    const extracted = await extractPdfTextLocally(inputBlob);
+    const extracted = await extractPdfTextLocally(inputBlob, 100, options.password);
     const finalText =
       extracted.trim() ||
       '(Bu PDF yalnızca taranmış görsel içeriyor; OCR iOS cihazında Apple Vision ile çalışır.)';
@@ -587,7 +680,44 @@ export async function convertPdfOutputLocally(
   }
 
   if (targetFormat === 'png' || targetFormat === 'jpg') {
-    return renderPdfPageToImageBlob(inputBlob, targetFormat, options.dpi ?? 150, 1);
+    const srcBytes = new Uint8Array(await inputBlob.arrayBuffer());
+    let totalPages = 1;
+    try {
+      const doc = await PDFDocument.load(srcBytes, { ignoreEncryption: true });
+      totalPages = Math.max(1, doc.getPageCount());
+    } catch {
+      totalPages = 1;
+    }
+    const selectedOneBased = parsePageRange(options.pdfPageRange, totalPages)
+      .slice(0, 50)
+      .map((i) => i + 1);
+
+    const rendered = await renderPdfPagesToImageBlobs(
+      inputBlob,
+      targetFormat,
+      options.dpi ?? 150,
+      selectedOneBased,
+      options.password,
+    );
+
+    if (rendered.pages.length === 1) {
+      return { blob: rendered.pages[0].blob, mime: rendered.pages[0].mime };
+    }
+
+    const zipEntries: Record<string, Uint8Array> = {};
+    const padLen = String(rendered.totalPages).length;
+    for (const p of rendered.pages) {
+      const label = `sayfa_${String(p.pageNumber).padStart(Math.max(2, padLen), '0')}.${targetFormat}`;
+      zipEntries[label] = new Uint8Array(await p.blob.arrayBuffer());
+    }
+    const zipped = zipSync(zipEntries, { level: 3 });
+    const copy = new Uint8Array(zipped.byteLength);
+    copy.set(zipped);
+    return {
+      blob: new Blob([copy], { type: 'application/zip' }),
+      mime: 'application/zip',
+      outputFormatOverride: 'zip',
+    };
   }
 
   throw new OmniError('PDF_EXPORT_UNSUPPORTED', `PDF -> ${targetFormat.toUpperCase()} desteklenmiyor.`);

@@ -5,7 +5,7 @@ export const BUILT_IN_PRESETS: readonly ConversionPreset[] = [
     id: 'preset_whatsapp_shrink',
     nameKey: 'whatsappShrink',
     targetFormat: 'jpg',
-    compatibleCategories: ['image', 'video'],
+    compatibleCategories: ['image'],
     options: {
       quality: 78,
       maxDimension: 1280,

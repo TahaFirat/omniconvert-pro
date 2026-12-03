@@ -26,18 +26,18 @@ export const PRO_PLAN_PRODUCTS: readonly ProPlanProduct[] = [
   {
     productId: MONETIZATION_CONFIG.PRODUCTS.PRO_YEARLY,
     kind: 'yearly',
-    fallbackPriceDisplay: '$29.99',
+    fallbackPriceDisplay: '$17.99',
     badgeText: '%50',
   },
   {
     productId: MONETIZATION_CONFIG.PRODUCTS.PRO_LIFETIME,
     kind: 'lifetime',
-    fallbackPriceDisplay: '$49.99',
+    fallbackPriceDisplay: '$29.99',
   },
   {
     productId: MONETIZATION_CONFIG.PRODUCTS.PRO_MONTHLY,
     kind: 'monthly',
-    fallbackPriceDisplay: '$4.99',
+    fallbackPriceDisplay: '$2.99',
   },
 ];
 

@@ -198,7 +198,7 @@ export const QueueScreen: React.FC = () => {
                       className="btn btn-primary"
                       style={{ flex: 1 }}
                       onClick={() =>
-                        void shareOrDownloadOutput(job.output!.blob!, job.output!.fileName)
+                        void shareOrDownloadOutput(job.output!.blob!, job.output!.fileName).catch(() => {})
                       }
                     >
                       <Share2 size={17} />

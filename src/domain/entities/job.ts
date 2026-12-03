@@ -70,6 +70,8 @@ export interface ConversionJob {
   createdAt: number;
   completedAt?: number;
   file: File;
+  /** Preserved input list for merged PDF jobs so Retry re-merges ALL files instead of only the first file. */
+  mergedSources?: Array<{ file: File; formatId: string }>;
   inspection: FileInspectionResult;
   targetFormat: string;
   plan: ConversionPlan;

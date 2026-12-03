@@ -1,8 +1,9 @@
-import { Capacitor, registerPlugin } from '@capacitor/core';
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { Haptics, ImpactStyle, NotificationType } from '@capacitor/haptics';
 import { Share } from '@capacitor/share';
 import { Clipboard } from '@capacitor/clipboard';
 import { Filesystem, Directory } from '@capacitor/filesystem';
+import { sanitizeFileNameBase, splitFileName } from '../../core/fileNameUtils';
 
 export interface NativeImageConvertParams {
   base64Data: string;
@@ -23,6 +24,7 @@ export interface NativeOcrParams {
   base64Data: string;
   sourceFormat: string;
   language: string;
+  password?: string;
 }
 
 export interface NativeOcrResult {
@@ -39,6 +41,7 @@ export interface NativeMediaParams {
 
 export interface NativeMediaResult {
   outputPath: string;
+  nativeUri?: string;
   base64Data?: string;
   mime: string;
   sizeBytes: number;
@@ -59,12 +62,28 @@ export interface OmniNativeEnginePlugin {
   recognizeTextOcr(options: NativeOcrParams): Promise<NativeOcrResult>;
   convertMedia(options: NativeMediaParams): Promise<NativeMediaResult>;
   videoToGif(options: { inputPath: string; fps?: number; maxDurationSec?: number; maxDimension?: number }): Promise<NativeBinaryResult>;
-  pdfToImages(options: { base64Data: string; targetFormat: string; dpi: number }): Promise<NativeBinaryResult>;
+  pdfToImages(options: {
+    base64Data: string;
+    targetFormat: string;
+    dpi: number;
+    pageNumber?: number;
+    password?: string;
+  }): Promise<NativeBinaryResult & { pageCount?: number }>;
+  unlockPdf(options: { base64Data: string; password: string }): Promise<NativeBinaryResult>;
   textToVectorPdf(options: { text: string }): Promise<NativeBinaryResult>;
-  renderPdfPreviewPage(options: { base64Data: string; pageNumber: number; maxWidth?: number }): Promise<NativePdfPreviewPageResult>;
+  renderPdfPreviewPage(options: {
+    base64Data: string;
+    pageNumber: number;
+    maxWidth?: number;
+    password?: string;
+  }): Promise<NativePdfPreviewPageResult>;
   openQuickLook(options: { base64Data: string; fileName: string }): Promise<{ presented: boolean }>;
   cleanupTempWorkspace(): Promise<{ cleanedBytes: number; removedDirs: number }>;
-  getSharedInboxFiles(): Promise<{ files: Array<{ name: string; base64Data: string; mime: string }> }>;
+  getTempCacheSize(): Promise<{ totalBytes: number }>;
+  getSharedInboxFiles(): Promise<{
+    files: Array<{ name: string; base64Data: string; mime: string }>;
+    skippedLargeCount?: number;
+  }>;
 }
 
 export interface StoreKitProductInfo {
@@ -72,6 +91,13 @@ export interface StoreKitProductInfo {
   displayName: string;
   displayPrice: string;
   description: string;
+}
+
+export interface NativeEntitlementsSnapshot {
+  isPro: boolean;
+  isLifetime?: boolean;
+  activeProductIds: string[];
+  expiresAtMs?: number;
 }
 
 export interface OmniBillingPlugin {
@@ -82,16 +108,20 @@ export interface OmniBillingPlugin {
     pending?: boolean;
     transactionId?: string;
     productId: string;
+    expiresAtMs?: number;
   }>;
-  checkActiveEntitlements(): Promise<{
-    isPro: boolean;
-    activeProductIds: string[];
-  }>;
-  restorePurchases(): Promise<{
-    isPro: boolean;
-    restoredProductIds: string[];
-  }>;
+  checkActiveEntitlements(): Promise<NativeEntitlementsSnapshot>;
+  restorePurchases(): Promise<
+    NativeEntitlementsSnapshot & {
+      restoredProductIds: string[];
+    }
+  >;
+  showManageSubscriptions(): Promise<{ presented: boolean }>;
   requestAppStoreReview(): Promise<{ presented: boolean }>;
+  addListener(
+    eventName: 'entitlementsUpdated',
+    listenerFunc: (snapshot: NativeEntitlementsSnapshot) => void,
+  ): Promise<PluginListenerHandle>;
 }
 
 export const OmniNativeEngine = registerPlugin<OmniNativeEnginePlugin>('OmniNativeEngine');
@@ -166,6 +196,78 @@ export function base64ToUint8(base64: string): Uint8Array {
 }
 
 /**
+ * Writes a Blob into Capacitor's Cache directory in 2 MB chunks (multiple of 3 bytes for clean base64)
+ * so large videos NEVER allocate one giant JS string in RAM.
+ */
+export async function writeBlobToNativeCacheChunked(
+  blob: Blob,
+  relativePath: string,
+): Promise<{ uri: string; nativePath: string }> {
+  // 2,359,296 bytes = 2.25 MiB (divisible by 3 so base64 chunks concatenate cleanly if needed, and safe RAM footprint)
+  const CHUNK_BYTES = 2_359_296;
+  const totalSize = blob.size;
+
+  if (totalSize <= CHUNK_BYTES) {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const base64 = await uint8ToBase64(bytes);
+    const res = await Filesystem.writeFile({
+      path: relativePath,
+      data: base64,
+      directory: Directory.Cache,
+      recursive: true,
+    });
+    return { uri: res.uri, nativePath: decodeURIComponent(res.uri.replace(/^file:\/\//, '')) };
+  }
+
+  let offset = 0;
+  let finalUri = '';
+  while (offset < totalSize) {
+    const slice = blob.slice(offset, Math.min(offset + CHUNK_BYTES, totalSize));
+    const bytes = new Uint8Array(await slice.arrayBuffer());
+    const base64 = await uint8ToBase64(bytes);
+    if (offset === 0) {
+      const res = await Filesystem.writeFile({
+        path: relativePath,
+        data: base64,
+        directory: Directory.Cache,
+        recursive: true,
+      });
+      finalUri = res.uri;
+    } else {
+      await Filesystem.appendFile({
+        path: relativePath,
+        data: base64,
+        directory: Directory.Cache,
+      });
+    }
+    offset += CHUNK_BYTES;
+  }
+
+  return { uri: finalUri, nativePath: decodeURIComponent(finalUri.replace(/^file:\/\//, '')) };
+}
+
+/**
+ * Streams a native iOS Cache file back into a Blob via Capacitor's file URL scheme (zero base64 RAM overhead!).
+ */
+export async function readNativeFileAsBlob(nativePath: string, mime: string): Promise<Blob> {
+  const convertedUrl = Capacitor.convertFileSrc(nativePath);
+  try {
+    const res = await fetch(convertedUrl);
+    if (res.ok) {
+      const raw = await res.blob();
+      return raw.type ? raw : new Blob([raw], { type: mime });
+    }
+  } catch {
+    // Fallback to Filesystem.readFile below
+  }
+  const readBack = await Filesystem.readFile({ path: nativePath });
+  const outBytes = base64ToUint8(String(readBack.data));
+  const copy = new Uint8Array(outBytes.byteLength);
+  copy.set(outBytes);
+  return new Blob([copy], { type: mime });
+}
+
+/**
  * Opens native iOS QuickLook (QLPreviewController) for pinch-to-zoom full-screen preview.
  */
 export async function openNativeQuickLook(blob: Blob, fileName: string): Promise<boolean> {
@@ -181,30 +283,42 @@ export async function openNativeQuickLook(blob: Blob, fileName: string): Promise
 }
 
 /**
- * Shares or downloads a converted output file safely, cleaning up temporary cache files afterwards.
+ * Shares or downloads a converted output file safely:
+ * - Preserves the EXACT user-chosen clean filename (including Turkish Unicode chars!) by writing inside
+ *   a unique temp subfolder `omniconvert_share/<id>/<fileName>` instead of prefixing the filename!
+ * - Uses chunked writes for large files to prevent iOS OOM.
+ * - Handles user-cancelled Share Sheet cleanly without throwing unhandled errors.
  */
 export async function shareOrDownloadOutput(blob: Blob, fileName: string): Promise<void> {
+  const parts = splitFileName(fileName);
+  const cleanBase = sanitizeFileNameBase(parts.baseName, 'dosya');
+  const cleanFileName = parts.extension ? `${cleanBase}.${parts.extension}` : cleanBase;
+
   if (isNativePlatform()) {
-    const bytes = new Uint8Array(await blob.arrayBuffer());
-    const base64 = await uint8ToBase64(bytes);
-    const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
-    const tempPath = `omniconvert_share_${Date.now()}_${safeName}`;
+    const folder = `omniconvert_share/${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const tempPath = `${folder}/${cleanFileName}`;
     try {
-      const saved = await Filesystem.writeFile({
-        path: tempPath,
-        data: base64,
-        directory: Directory.Cache,
-      });
+      const saved = await writeBlobToNativeCacheChunked(blob, tempPath);
       await Share.share({
-        title: fileName,
+        title: cleanFileName,
         url: saved.uri,
-        dialogTitle: fileName,
+        dialogTitle: cleanFileName,
       });
+    } catch (err) {
+      // User dismissing iOS Share Sheet is normal — ignore cancellation cleanly
+      const msg = err instanceof Error ? err.message.toLowerCase() : '';
+      if (!msg.includes('cancel') && !msg.includes('dismiss')) {
+        throw err;
+      }
     } finally {
-      // Zero residual temp files guarantee
+      // Zero residual temp files guarantee (and cleanupTempWorkspace also sweeps Cache/omniconvert_share)
       setTimeout(() => {
-        void Filesystem.deleteFile({ path: tempPath, directory: Directory.Cache }).catch(() => {});
-      }, 30_000);
+        void Filesystem.rmdir({
+          path: folder,
+          directory: Directory.Cache,
+          recursive: true,
+        }).catch(() => {});
+      }, 45_000);
     }
     return;
   }
@@ -214,7 +328,7 @@ export async function shareOrDownloadOutput(blob: Blob, fileName: string): Promi
   try {
     const a = document.createElement('a');
     a.href = url;
-    a.download = fileName;
+    a.download = cleanFileName;
     document.body.appendChild(a);
     a.click();
     a.remove();

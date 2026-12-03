@@ -5,7 +5,9 @@ import {
   base64ToUint8,
   isNativeIos,
   OmniNativeEngine,
+  readNativeFileAsBlob,
   uint8ToBase64,
+  writeBlobToNativeCacheChunked,
 } from '../native/omniNativeBridge';
 import { convertArchiveLocally } from './localArchiveConverter';
 import { convertAudioLocally } from './localAudioConverter';
@@ -22,11 +24,14 @@ export interface LocalStepResult {
   blob: Blob;
   mime: string;
   previewText?: string;
+  /** Set when a multi-page export (e.g. multi-page PDF -> PNG/JPG) outputs a ZIP archive of page images. */
+  outputFormatOverride?: string;
 }
 
 /**
- * Stages a binary media Blob to Capacitor's native Cache dir, calls Swift AVFoundation/ImageIO,
- * reads the converted output back, and guarantees zero residual temp files in `finally`.
+ * Stages a binary media Blob to Capacitor's native Cache dir in safe chunks,
+ * calls Swift AVFoundation/ImageIO, streams output back (OOM-safe for large videos!),
+ * and guarantees zero residual temp files in `finally`.
  */
 async function runNativeIosMediaConversion(
   inputBlob: Blob,
@@ -35,20 +40,13 @@ async function runNativeIosMediaConversion(
   options: ConversionOptions,
 ): Promise<LocalStepResult> {
   const tempFileName = `omni_media_in_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.${sourceFormat}`;
-  const inputBytes = new Uint8Array(await inputBlob.arrayBuffer());
-  const inputB64 = await uint8ToBase64(inputBytes);
-
-  const written = await Filesystem.writeFile({
-    path: tempFileName,
-    data: inputB64,
-    directory: Directory.Cache,
-  });
-  const nativePath = decodeURIComponent(written.uri.replace(/^file:\/\//, ''));
+  const staged = await writeBlobToNativeCacheChunked(inputBlob, tempFileName);
+  let nativeOutputToDelete = '';
 
   try {
     if (targetFormat === 'gif') {
       const gifRes = await OmniNativeEngine.videoToGif({
-        inputPath: nativePath,
+        inputPath: staged.nativePath,
         fps: 10,
         maxDurationSec: 12,
         maxDimension: options.maxDimension ?? 480,
@@ -60,7 +58,7 @@ async function runNativeIosMediaConversion(
     }
 
     const mediaRes = await OmniNativeEngine.convertMedia({
-      inputPath: nativePath,
+      inputPath: staged.nativePath,
       targetFormat,
       resolution: options.videoResolution ?? '720p',
       maxDurationSec: targetFormat === 'm4r' ? Math.min(30, options.ringtoneDurationSec ?? 30) : undefined,
@@ -73,13 +71,14 @@ async function runNativeIosMediaConversion(
       return { blob: new Blob([copy], { type: mediaRes.mime }), mime: mediaRes.mime };
     }
 
-    const readBack = await Filesystem.readFile({ path: mediaRes.outputPath });
-    const outBytes = base64ToUint8(String(readBack.data));
-    const copy = new Uint8Array(outBytes.byteLength);
-    copy.set(outBytes);
-    return { blob: new Blob([copy], { type: mediaRes.mime }), mime: mediaRes.mime };
+    nativeOutputToDelete = mediaRes.outputPath;
+    const streamedBlob = await readNativeFileAsBlob(mediaRes.outputPath, mediaRes.mime);
+    return { blob: streamedBlob, mime: mediaRes.mime };
   } finally {
     await Filesystem.deleteFile({ path: tempFileName, directory: Directory.Cache }).catch(() => {});
+    if (nativeOutputToDelete) {
+      await Filesystem.deleteFile({ path: nativeOutputToDelete }).catch(() => {});
+    }
   }
 }
 
@@ -136,6 +135,7 @@ export async function executeLocalStep(params: {
           base64Data,
           sourceFormat: step.source,
           language: options.ocrLanguage,
+          password: options.password,
         });
         return {
           blob: new Blob([res.text], { type: 'text/plain;charset=utf-8' }),

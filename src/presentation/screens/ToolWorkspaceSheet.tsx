@@ -259,11 +259,12 @@ export const ToolWorkspaceSheet: React.FC<ToolWorkspaceSheetProps> = ({
 
   const showFullFormatBrowser = toolId === 'universal' || toolId === 'doc-data';
   const showQuickPills = Boolean(toolSpec && toolSpec.quickTargets.length > 1 && primary);
-  const showPdfSplitRotate =
+  const showPdfPageRange =
     (toolId === 'pdf-tools' || primary?.inspection.detectedFormatId === 'pdf') &&
-    effectiveTarget === 'pdf' &&
+    (effectiveTarget === 'pdf' || effectiveTarget === 'png' || effectiveTarget === 'jpg') &&
     !isMergeTool &&
     selectedInputs.length === 1;
+  const showPdfRotate = showPdfPageRange && effectiveTarget === 'pdf';
   const showImageQuality =
     (toolId === 'image-convert' || toolId === 'images-to-pdf') && selectedInputs.length > 0;
   const showVideoResolution =
@@ -806,7 +807,7 @@ export const ToolWorkspaceSheet: React.FC<ToolWorkspaceSheetProps> = ({
           )}
 
           {/* Contextual Visible Options */}
-          {showPdfSplitRotate && (
+          {showPdfPageRange && (
             <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
               <div>
                 <label style={{ display: 'block', fontSize: '0.84rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 6 }}>
@@ -824,23 +825,25 @@ export const ToolWorkspaceSheet: React.FC<ToolWorkspaceSheetProps> = ({
                 />
               </div>
 
-              <div>
-                <div style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 6 }}>
-                  {dict.targetPicker.pdfRotate}
+              {showPdfRotate && (
+                <div>
+                  <div style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 6 }}>
+                    {dict.targetPicker.pdfRotate}
+                  </div>
+                  <div className="ios-segmented">
+                    {([0, 90, 180, 270] as const).map((deg) => (
+                      <button
+                        key={deg}
+                        type="button"
+                        className={`ios-segmented-btn${(options.pdfRotateDegrees ?? 0) === deg ? ' is-active' : ''}`}
+                        onClick={() => setOptions((prev) => ({ ...prev, pdfRotateDegrees: deg }))}
+                      >
+                        {deg}°
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <div className="ios-segmented">
-                  {([0, 90, 180, 270] as const).map((deg) => (
-                    <button
-                      key={deg}
-                      type="button"
-                      className={`ios-segmented-btn${(options.pdfRotateDegrees ?? 0) === deg ? ' is-active' : ''}`}
-                      onClick={() => setOptions((prev) => ({ ...prev, pdfRotateDegrees: deg }))}
-                    >
-                      {deg}°
-                    </button>
-                  ))}
-                </div>
-              </div>
+              )}
             </div>
           )}
 

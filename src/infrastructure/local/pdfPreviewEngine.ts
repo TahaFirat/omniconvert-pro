@@ -35,12 +35,13 @@ export async function getPdfPageCount(blob: Blob): Promise<number | undefined> {
 
 /**
  * Renders a single 1-based PDF page into a crisp PNG/JPEG data URL.
- * Uses native Apple PDFKit on iOS first, and bundled offline PDF.js canvas everywhere else.
+ * Uses native Apple PDFKit on iOS first (with rotation & password support), and bundled offline PDF.js everywhere else.
  */
 export async function renderPdfPageToDataUrl(
   blob: Blob,
   pageNumber = 1,
   targetScale = 1.6,
+  password?: string,
 ): Promise<PdfRenderedPage> {
   if (isNativeIos()) {
     try {
@@ -50,6 +51,7 @@ export async function renderPdfPageToDataUrl(
         base64Data,
         pageNumber,
         maxWidth: Math.round(900 * Math.min(2, Math.max(0.75, targetScale))),
+        password,
       });
       return {
         dataUrl: `data:${res.mime};base64,${res.base64Data}`,
@@ -64,7 +66,7 @@ export async function renderPdfPageToDataUrl(
 
   const pdfjs = await getPdfJs();
   const data = new Uint8Array(await blob.arrayBuffer());
-  const loadingTask = pdfjs.getDocument({ data });
+  const loadingTask = pdfjs.getDocument({ data, password });
   const pdf = await loadingTask.promise;
   try {
     const safePage = Math.max(1, Math.min(pdf.numPages, pageNumber));
@@ -99,55 +101,84 @@ export async function renderPdfPageToDataUrl(
 }
 
 /**
- * Renders a PDF page directly to a PNG or JPEG Blob (used for PDF -> PNG/JPG on Web & fallback).
+ * Renders one or more 1-based PDF pages directly to PNG/JPEG Blobs via PDF.js.
  */
-export async function renderPdfPageToImageBlob(
+export async function renderPdfPagesToImageBlobs(
   blob: Blob,
   targetFormat: 'png' | 'jpg',
   dpi = 150,
-  pageNumber = 1,
-): Promise<{ blob: Blob; mime: string }> {
+  pageNumbers?: number[],
+  password?: string,
+): Promise<{ pages: Array<{ pageNumber: number; blob: Blob; mime: string }>; totalPages: number }> {
   const scale = Math.max(1, Math.min(3.5, dpi / 72));
   const pdfjs = await getPdfJs();
   const data = new Uint8Array(await blob.arrayBuffer());
-  const loadingTask = pdfjs.getDocument({ data });
+  const loadingTask = pdfjs.getDocument({ data, password });
   const pdf = await loadingTask.promise;
   try {
-    const safePage = Math.max(1, Math.min(pdf.numPages, pageNumber));
-    const page = await pdf.getPage(safePage);
-    const viewport = page.getViewport({ scale });
-
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.floor(viewport.width));
-    canvas.height = Math.max(1, Math.floor(viewport.height));
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('2D canvas unavailable');
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    await page.render({ canvasContext: ctx, canvas, viewport }).promise;
+    const targetPages =
+      pageNumbers && pageNumbers.length > 0
+        ? pageNumbers.filter((p) => p >= 1 && p <= pdf.numPages).slice(0, 50)
+        : Array.from({ length: Math.min(pdf.numPages, 50) }, (_, i) => i + 1);
 
     const mime = targetFormat === 'jpg' ? 'image/jpeg' : 'image/png';
-    const outBlob = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(
-        (b) => (b ? resolve(b) : reject(new Error('Failed to encode PDF page image'))),
-        mime,
-        targetFormat === 'jpg' ? 0.9 : undefined,
-      );
-    });
-    return { blob: outBlob, mime };
+    const out: Array<{ pageNumber: number; blob: Blob; mime: string }> = [];
+
+    for (const pageNum of targetPages) {
+      const page = await pdf.getPage(pageNum);
+      const viewport = page.getViewport({ scale });
+
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.floor(viewport.width));
+      canvas.height = Math.max(1, Math.floor(viewport.height));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('2D canvas unavailable');
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      await page.render({ canvasContext: ctx, canvas, viewport }).promise;
+
+      const outBlob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob(
+          (b) => (b ? resolve(b) : reject(new Error('Failed to encode PDF page image'))),
+          mime,
+          targetFormat === 'jpg' ? 0.9 : undefined,
+        );
+      });
+      out.push({ pageNumber: pageNum, blob: outBlob, mime });
+    }
+
+    return { pages: out, totalPages: pdf.numPages };
   } finally {
     await loadingTask.destroy().catch(() => {});
   }
 }
 
+export async function renderPdfPageToImageBlob(
+  blob: Blob,
+  targetFormat: 'png' | 'jpg',
+  dpi = 150,
+  pageNumber = 1,
+  password?: string,
+): Promise<{ blob: Blob; mime: string }> {
+  const res = await renderPdfPagesToImageBlobs(blob, targetFormat, dpi, [pageNumber], password);
+  if (res.pages.length === 0) {
+    throw new Error('Failed to render requested PDF page');
+  }
+  return { blob: res.pages[0].blob, mime: res.pages[0].mime };
+}
+
 /**
- * Extracts selectable UTF-8 text from a PDF document using PDF.js (offline, works on Web & iOS).
+ * Extracts selectable UTF-8 text from a PDF document using PDF.js (offline, supports password).
  */
-export async function extractPdfTextLocally(blob: Blob, maxPages = 40): Promise<string> {
+export async function extractPdfTextLocally(
+  blob: Blob,
+  maxPages = 100,
+  password?: string,
+): Promise<string> {
   const pdfjs = await getPdfJs();
   const data = new Uint8Array(await blob.arrayBuffer());
-  const loadingTask = pdfjs.getDocument({ data });
+  const loadingTask = pdfjs.getDocument({ data, password });
   const pdf = await loadingTask.promise;
   try {
     const pages: string[] = [];

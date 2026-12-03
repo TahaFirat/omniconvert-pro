@@ -7,23 +7,46 @@ import {
   type StoreProductPriceMap,
 } from '../domain/entities/billing';
 import type { ConversionOptions, ConversionPlan } from '../domain/entities/job';
-import { isNativeIos, OmniBilling } from '../infrastructure/native/omniNativeBridge';
+import {
+  isNativeIos,
+  OmniBilling,
+  type NativeEntitlementsSnapshot,
+} from '../infrastructure/native/omniNativeBridge';
 
 export interface ProTrialReservation {
   usedType: 'free_standard' | 'pro' | 'daily_trial';
 }
 
+export interface PurchaseProductResult {
+  nextState: EntitlementState;
+  purchased: boolean;
+  cancelled?: boolean;
+  pending?: boolean;
+}
+
+export interface RestorePurchasesResult {
+  nextState: EntitlementState;
+  restoredAny: boolean;
+}
+
 const PRO_RAW_SOURCES = new Set(['dng', 'cr2', 'nef', 'arw']);
 const PRO_MEDIA_ENGINES = new Set(['ios_avfoundation', 'ios_vision_ocr', 'ios_pdfkit']);
+const OFFLINE_EXPIRY_GRACE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Returns whether the user currently holds an active (non-expired) Pro entitlement.
+ */
+export function hasActiveProAccess(state: EntitlementState, nowMs = Date.now()): boolean {
+  if (state.isLifetime) return true;
+  if (!state.isPro) return false;
+  if (state.proExpiresAt && state.proExpiresAt + OFFLINE_EXPIRY_GRACE_MS < nowMs) {
+    return false;
+  }
+  return true;
+}
 
 /**
  * Determines whether a conversion uses an advanced Pro feature.
- * Everyday single conversions (Image <-> Image, Data JSON/YAML/CSV/XML, MD/HTML/TXT,
- * Archives ZIP/TAR/GZ, EXIF strip, File Renaming, and Full-Screen Preview / PDF Editor canvas)
- * are FREE & unlimited.
- * High-value PDF Studio exports (any output -> PDF, PDF Merge/Split/Rotate, PDF -> Images,
- * edited PDF Save), Video/Audio/GIF, Offline OCR, Apple RAW, and Batch (>2 files)
- * use 1 free daily Pro trial (unlimited with OmniConvert Pro).
  */
 export function isProFeatureJob(
   plan: ConversionPlan,
@@ -33,8 +56,8 @@ export function isProFeatureJob(
   if (batchSize > MONETIZATION_CONFIG.FREE_BATCH_LIMIT) return true;
   if (PRO_RAW_SOURCES.has(plan.sourceFormat)) return true;
   if (plan.steps.some((s) => PRO_MEDIA_ENGINES.has(s.engineId))) return true;
-  if (plan.targetFormat === 'pdf') return true; // All PDF generation & export (Images->PDF, Docs->PDF, PDF Merge/Split/Rotate)
-  if (plan.sourceFormat === 'pdf') return true; // PDF -> Images / OCR / Split / Rotate
+  if (plan.targetFormat === 'pdf') return true;
+  if (plan.sourceFormat === 'pdf') return true;
   if (options.pdfPageRange?.trim()) return true;
   if (options.pdfRotateDegrees) return true;
   return false;
@@ -42,28 +65,36 @@ export function isProFeatureJob(
 
 export function normalizeDailyTrials(state: EntitlementState): EntitlementState {
   const today = getTodayIsoDate();
-  if (state.dailyProTrialsDate !== today) {
+  const effectivePro = hasActiveProAccess(state);
+  const baseState =
+    state.isPro !== effectivePro
+      ? { ...state, isPro: effectivePro, proExpiresAt: effectivePro ? state.proExpiresAt : undefined }
+      : state;
+
+  if (baseState.dailyProTrialsDate !== today) {
     return {
-      ...state,
+      ...baseState,
       dailyProTrialsUsed: 0,
       dailyProTrialsDate: today,
     };
   }
-  return state;
+  return baseState;
 }
 
 export function getRemainingDailyProTrials(state: EntitlementState): number {
-  if (state.isPro) return MONETIZATION_CONFIG.FREE_DAILY_PRO_TRIALS;
+  if (hasActiveProAccess(state)) return MONETIZATION_CONFIG.FREE_DAILY_PRO_TRIALS;
   const normalized = normalizeDailyTrials(state);
   return Math.max(0, MONETIZATION_CONFIG.FREE_DAILY_PRO_TRIALS - normalized.dailyProTrialsUsed);
 }
 
 export function getBatchLimit(state: EntitlementState): number {
-  return state.isPro ? MONETIZATION_CONFIG.PRO_BATCH_LIMIT : MONETIZATION_CONFIG.FREE_BATCH_LIMIT;
+  return hasActiveProAccess(state)
+    ? MONETIZATION_CONFIG.PRO_BATCH_LIMIT
+    : MONETIZATION_CONFIG.FREE_BATCH_LIMIT;
 }
 
 export function getPresetLimit(state: EntitlementState): number {
-  return state.isPro ? 999 : MONETIZATION_CONFIG.FREE_CUSTOM_PRESETS_LIMIT;
+  return hasActiveProAccess(state) ? 999 : MONETIZATION_CONFIG.FREE_CUSTOM_PRESETS_LIMIT;
 }
 
 /**
@@ -78,7 +109,7 @@ export function reserveProAccess(
     return { nextState: state, reservation: { usedType: 'free_standard' } };
   }
   const normalized = normalizeDailyTrials(state);
-  if (normalized.isPro) {
+  if (hasActiveProAccess(normalized)) {
     return { nextState: normalized, reservation: { usedType: 'pro' } };
   }
   if (normalized.dailyProTrialsUsed < MONETIZATION_CONFIG.FREE_DAILY_PRO_TRIALS) {
@@ -110,12 +141,50 @@ export function refundProAccess(
 }
 
 /**
+ * Applies an authoritative StoreKit 2 entitlement snapshot from Apple (both upgrades AND expirations/revocations).
+ */
+export function applyStoreKitSnapshot(
+  state: EntitlementState,
+  snapshot: NativeEntitlementsSnapshot,
+): EntitlementState {
+  const activeIds = snapshot.activeProductIds ?? [];
+  const hasLifetime =
+    Boolean(snapshot.isLifetime) || activeIds.includes(MONETIZATION_CONFIG.PRODUCTS.PRO_LIFETIME);
+  const isPro = Boolean(snapshot.isPro || hasLifetime);
+
+  return {
+    ...state,
+    isPro,
+    isLifetime: hasLifetime,
+    proExpiresAt: hasLifetime ? undefined : isPro ? snapshot.expiresAtMs ?? state.proExpiresAt : undefined,
+  };
+}
+
+/**
  * Loads live localized StoreKit 2 displayPrice values directly from Apple App Store (TRY/USD/EUR).
  */
-export async function fetchStoreKitPrices(): Promise<StoreProductPriceMap> {
+export async function fetchStoreKitPrices(locale = 'tr'): Promise<StoreProductPriceMap> {
   const defaults: StoreProductPriceMap = {};
+  const fallbackByLocale: Record<string, Record<string, string>> = {
+    tr: {
+      [MONETIZATION_CONFIG.PRODUCTS.PRO_YEARLY]: '₺999,99',
+      [MONETIZATION_CONFIG.PRODUCTS.PRO_LIFETIME]: '₺1.999,99',
+      [MONETIZATION_CONFIG.PRODUCTS.PRO_MONTHLY]: '₺199,99',
+    },
+    de: {
+      [MONETIZATION_CONFIG.PRODUCTS.PRO_YEARLY]: '€19,99',
+      [MONETIZATION_CONFIG.PRODUCTS.PRO_LIFETIME]: '€34,99',
+      [MONETIZATION_CONFIG.PRODUCTS.PRO_MONTHLY]: '€2,99',
+    },
+    es: {
+      [MONETIZATION_CONFIG.PRODUCTS.PRO_YEARLY]: '€19,99',
+      [MONETIZATION_CONFIG.PRODUCTS.PRO_LIFETIME]: '€34,99',
+      [MONETIZATION_CONFIG.PRODUCTS.PRO_MONTHLY]: '€2,99',
+    },
+  };
+  const locMap = fallbackByLocale[locale];
   for (const p of PRO_PLAN_PRODUCTS) {
-    defaults[p.productId] = p.fallbackPriceDisplay;
+    defaults[p.productId] = locMap?.[p.productId] ?? p.fallbackPriceDisplay;
   }
   if (!isNativeIos()) return defaults;
   try {
@@ -128,7 +197,7 @@ export async function fetchStoreKitPrices(): Promise<StoreProductPriceMap> {
       }
     }
   } catch {
-    // Keep fallback prices if offline
+    // Keep localized fallback prices if offline
   }
   return defaults;
 }
@@ -136,12 +205,19 @@ export async function fetchStoreKitPrices(): Promise<StoreProductPriceMap> {
 export async function purchaseIapProduct(
   state: EntitlementState,
   productId: string,
-): Promise<{ nextState: EntitlementState; purchased: boolean }> {
+): Promise<PurchaseProductResult> {
+  let nativeExpiresAt: number | undefined;
   if (isNativeIos()) {
     const res = await OmniBilling.purchaseProduct({ productId });
     if (!res.success) {
-      return { nextState: state, purchased: false };
+      return {
+        nextState: state,
+        purchased: false,
+        cancelled: Boolean(res.cancelled),
+        pending: Boolean(res.pending),
+      };
     }
+    nativeExpiresAt = res.expiresAtMs;
   }
 
   if (productId === MONETIZATION_CONFIG.PRODUCTS.PRO_LIFETIME) {
@@ -168,7 +244,7 @@ export async function purchaseIapProduct(
       nextState: {
         ...state,
         isPro: true,
-        proExpiresAt: Date.now() + durationMs,
+        proExpiresAt: nativeExpiresAt ?? Date.now() + durationMs,
       },
       purchased: true,
     };
@@ -177,42 +253,51 @@ export async function purchaseIapProduct(
   return { nextState: state, purchased: false };
 }
 
+/**
+ * Authoritative silent sync with Apple StoreKit 2 Transaction.currentEntitlements.
+ * Correctly upgrades new purchases AND downgrades expired/revoked subscriptions.
+ * When offline / unreachable, preserves cached entitlements within offline grace window.
+ */
 export async function syncSilentEntitlements(
   state: EntitlementState,
 ): Promise<EntitlementState> {
-  if (!isNativeIos()) return state;
+  if (!isNativeIos()) {
+    return normalizeDailyTrials(state);
+  }
   try {
     const res = await OmniBilling.checkActiveEntitlements();
-    const hasLifetime = res.activeProductIds.includes(MONETIZATION_CONFIG.PRODUCTS.PRO_LIFETIME);
-    if (res.isPro || hasLifetime) {
-      return {
-        ...state,
-        isPro: true,
-        isLifetime: hasLifetime || state.isLifetime,
-      };
-    }
+    return applyStoreKitSnapshot(state, res);
   } catch {
-    // Non-fatal offline
+    // Offline fallback: honor cached active subscription within grace window
+    return normalizeDailyTrials(state);
   }
-  return state;
 }
 
 export async function restoreStorePurchases(
   state: EntitlementState,
-): Promise<EntitlementState> {
+): Promise<RestorePurchasesResult> {
   if (isNativeIos()) {
     const res = await OmniBilling.restorePurchases();
-    const hasLifetime = res.restoredProductIds.includes(MONETIZATION_CONFIG.PRODUCTS.PRO_LIFETIME);
+    const updated = applyStoreKitSnapshot(state, {
+      isPro: res.isPro,
+      isLifetime: res.isLifetime,
+      activeProductIds: res.restoredProductIds ?? res.activeProductIds ?? [],
+      expiresAtMs: res.expiresAtMs,
+    });
     return {
-      ...state,
-      isPro: res.isPro || hasLifetime || state.isPro,
-      isLifetime: hasLifetime || state.isLifetime,
-      lastRestoredAt: Date.now(),
+      nextState: {
+        ...updated,
+        lastRestoredAt: Date.now(),
+      },
+      restoredAny: updated.isPro,
     };
   }
   return {
-    ...state,
-    lastRestoredAt: Date.now(),
+    nextState: {
+      ...state,
+      lastRestoredAt: Date.now(),
+    },
+    restoredAny: state.isPro,
   };
 }
 

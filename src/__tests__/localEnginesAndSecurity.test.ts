@@ -4,6 +4,8 @@ import { PDFDocument } from 'pdf-lib';
 import { OfflineLockedError, ZipBombError } from '../core/errors';
 import { buildRenamedFileName, sanitizeFileNameBase, splitFileName } from '../core/fileNameUtils';
 import {
+  applyStoreKitSnapshot,
+  hasActiveProAccess,
   isProFeatureJob,
   refundProAccess,
   reserveProAccess,
@@ -11,18 +13,30 @@ import {
 } from '../application/billingService';
 import { createInitialEntitlementState } from '../domain/entities/billing';
 import { DEFAULT_CONVERSION_OPTIONS } from '../domain/entities/job';
+import { conversionGraph } from '../domain/graph/conversionGraph';
+import { inspectFile } from '../domain/inspector/magicByteInspector';
 import { NetworkGuard } from '../infrastructure/cloud/networkGuard';
 import {
   convertArchiveLocally,
+  createTarBytes,
   guardAgainstZipBomb,
+  parseTarBytes,
   safeUnzip,
 } from '../infrastructure/local/localArchiveConverter';
-import { encodeWavFromChannels } from '../infrastructure/local/localAudioConverter';
+import {
+  encodeWavFromChannels,
+  resampleChannelsLinear,
+} from '../infrastructure/local/localAudioConverter';
 import {
   stripJpegMetadataLossless,
   stripPngMetadataLossless,
 } from '../infrastructure/local/losslessMetadataStripper';
-import { convertDataLocally } from '../infrastructure/local/localDataConverter';
+import {
+  convertDataLocally,
+  extractSpreadsheetRows,
+  stripRtfToText,
+} from '../infrastructure/local/localDataConverter';
+import { encodeWebpLosslessFromRgba } from '../infrastructure/local/webpEncoder';
 import { applyPdfTextEditsLocally } from '../infrastructure/local/pdfTextEditorEngine';
 import {
   mergePdfsLocally,
@@ -282,5 +296,164 @@ describe('Fair Balanced Pro Monetization, File Renaming & Trial Refund Invariant
         reviewPromptDismissed: true,
       }),
     ).toBe(false);
+  });
+
+  it('downgrades cancelled/expired subscriptions from authoritative StoreKit snapshots & offline grace expiry', () => {
+    const activeMonthly = {
+      ...createInitialEntitlementState(),
+      isPro: true,
+      isLifetime: false,
+      proExpiresAt: Date.now() + 10_000,
+    };
+    expect(hasActiveProAccess(activeMonthly)).toBe(true);
+
+    // Authoritative StoreKit check returning empty entitlements must downgrade
+    const downgraded = applyStoreKitSnapshot(activeMonthly, {
+      isPro: false,
+      isLifetime: false,
+      activeProductIds: [],
+    });
+    expect(downgraded.isPro).toBe(false);
+    expect(downgraded.proExpiresAt).toBeUndefined();
+
+    // Lifetime always remains active when returned
+    const lifetime = applyStoreKitSnapshot(downgraded, {
+      isPro: true,
+      isLifetime: true,
+      activeProductIds: ['com.omniconvert.pro.lifetime'],
+    });
+    expect(lifetime.isPro).toBe(true);
+    expect(lifetime.isLifetime).toBe(true);
+    expect(hasActiveProAccess(lifetime)).toBe(true);
+
+    // Offline subscription expired beyond 24h grace window loses access
+    const expiredOffline = {
+      ...activeMonthly,
+      proExpiresAt: Date.now() - 48 * 60 * 60 * 1000,
+    };
+    expect(hasActiveProAccess(expiredOffline)).toBe(false);
+  });
+});
+
+describe('v1.4.0 Hardened Conversion Engines, WebP VP8L, Turkish Formats & Security Edge Cases', () => {
+  it('encodes valid RFC 9649 RIFF/WEBPVP8L bytes for solid, 2-color, gradient, and alpha RGBA buffers', () => {
+    // 16x16 gradient with transparency
+    const w = 16;
+    const h = 16;
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        rgba[i] = x * 16;
+        rgba[i + 1] = y * 16;
+        rgba[i + 2] = ((x + y) * 8) & 255;
+        rgba[i + 3] = x < 8 ? 255 : 180;
+      }
+    }
+    const webp = encodeWebpLosslessFromRgba(rgba, w, h);
+    expect(new TextDecoder().decode(webp.subarray(0, 4))).toBe('RIFF');
+    expect(new TextDecoder().decode(webp.subarray(8, 12))).toBe('WEBP');
+    expect(new TextDecoder().decode(webp.subarray(12, 16))).toBe('VP8L');
+    expect(webp[20]).toBe(0x2f);
+  });
+
+  it('parses XLSX sparse empty cells & rich shared strings without shifting columns', () => {
+    const sharedStringsXml = `<?xml version="1.0" encoding="UTF-8"?>
+      <sst><si><t>Ad</t></si><si><t>Telefon</t></si><si><t>Şehir</t></si><si><t>Tutar</t></si>
+      <si><r><t xml:space="preserve">Ali </t></r><r><t>Yılmaz</t></r></si></sst>`;
+    const sheetXml = `<?xml version="1.0" encoding="UTF-8"?>
+      <worksheet><sheetData>
+        <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c><c r="D1" t="s"><v>3</v></c></row>
+        <row r="2"><c r="A2" t="s"><v>4</v></c><c r="D2"><v>1500</v></c></row>
+      </sheetData></worksheet>`;
+    const xlsxBytes = zipSync({
+      'xl/sharedStrings.xml': new TextEncoder().encode(sharedStringsXml),
+      'xl/worksheets/sheet1.xml': new TextEncoder().encode(sheetXml),
+    });
+    const rows = extractSpreadsheetRows(xlsxBytes, 'xlsx');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]['Ad']).toBe('Ali Yılmaz');
+    expect(rows[0]['Telefon']).toBe('');
+    expect(rows[0]['Şehir']).toBe('');
+    expect(rows[0]['Tutar']).toBe('1500');
+  });
+
+  it('auto-detects Turkish semicolon CSV, sanitizes XML tag names, and strips nulls for TOML', async () => {
+    const trCsv = '\uFEFFAd Soyad;2026 Tutar;Şehir\nAhmet Yılmaz;1500;İstanbul\n';
+    const jsonRes = await convertDataLocally(new Blob([trCsv]), 'csv', 'json');
+    const parsed = JSON.parse(jsonRes.previewText) as Array<Record<string, string>>;
+    expect(parsed[0]['Ad Soyad']).toBe('Ahmet Yılmaz');
+    expect(parsed[0]['2026 Tutar']).toBe('1500');
+    expect(parsed[0]['Şehir']).toBe('İstanbul');
+
+    const xmlRes = await convertDataLocally(new Blob([trCsv]), 'csv', 'xml');
+    expect(xmlRes.previewText).toContain('<Ad_Soyad>');
+    expect(xmlRes.previewText).toContain('<_2026_Tutar>');
+    expect(xmlRes.previewText).not.toContain('<Ad Soyad>');
+
+    const jsonWithNull = JSON.stringify({ title: 'Omni', extra: null, items: [1, null, 2] });
+    const tomlRes = await convertDataLocally(new Blob([jsonWithNull]), 'json', 'toml');
+    expect(tomlRes.previewText).toContain('title = "Omni"');
+    expect(tomlRes.previewText).not.toContain('null');
+  });
+
+  it('extracts clean Turkish RTF text without leaking fonttbl/colortbl headers', () => {
+    const rtf =
+      '{\\rtf1\\ansi\\ansicpg1254{\\fonttbl{\\f0 Arial;}{\\f1 Calibri;}}{\\colortbl;\\red0\\green0\\blue0;}\\uc1 Ba\\u351?l\\u305?k: \\\'d6\\\'f0renci\\par \\\'deehir: \\u304?stanbul}';
+    const text = stripRtfToText(rtf);
+    expect(text).not.toContain('Arial');
+    expect(text).not.toContain('Calibri');
+    expect(text).toContain('Başlık:');
+    expect(text).toContain('İstanbul');
+  });
+
+  it('reads EPUB chapters in OPF spine order and decodes HTML entities', async () => {
+    const epubBytes = zipSync({
+      'META-INF/container.xml': new TextEncoder().encode(
+        '<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>',
+      ),
+      'OEBPS/content.opf': new TextEncoder().encode(
+        '<package><manifest><item id="c2" href="chapter2.xhtml"/><item id="c10" href="chapter10.xhtml"/></manifest><spine><itemref idref="c2"/><itemref idref="c10"/></spine></package>',
+      ),
+      'OEBPS/chapter10.xhtml': new TextEncoder().encode('<p>B&ouml;l&uuml;m 10 son&nbsp;sayfa</p>'),
+      'OEBPS/chapter2.xhtml': new TextEncoder().encode('<p>B&#246;l&#252;m 2 ilk&nbsp;sayfa</p>'),
+    });
+    const res = await convertArchiveLocally(new Blob([epubBytes]), 'kitap.epub', 'epub', 'txt');
+    const txt = res.previewText ?? '';
+    expect(txt.indexOf('Bölüm 2')).toBeGreaterThanOrEqual(0);
+    expect(txt.indexOf('Bölüm 10')).toBeGreaterThan(txt.indexOf('Bölüm 2'));
+    expect(txt).not.toContain('&nbsp;');
+    expect(txt).not.toContain('&ouml;');
+  });
+
+  it('handles long Turkish UTF-8 filenames in TAR safely and resamples audio PCM cleanly', () => {
+    const longTurkishName = `${'ğşüöçıİ_'.repeat(18)}belge.txt`;
+    const tar = createTarBytes({ [longTurkishName]: new TextEncoder().encode('merhaba') });
+    const parsed = parseTarBytes(tar);
+    const keys = Object.keys(parsed);
+    expect(keys).toHaveLength(1);
+    expect(new TextEncoder().encode(keys[0]).byteLength).toBeLessThanOrEqual(99);
+    expect(new TextDecoder().decode(parsed[keys[0]])).toBe('merhaba');
+
+    const src48k = [new Float32Array(4800)];
+    const dst44k = resampleChannelsLinear(src48k, 48000, 44100);
+    expect(dst44k[0].length).toBe(4410);
+  });
+
+  it('supports JPG->JPG, PNG->PNG, GZ->TXT locally, prunes broken QOI/OGG/OPUS local edges, and detects PDF tail encryption', async () => {
+    expect(conversionGraph.planConversion('jpg', 'jpg', { offlineOnly: true })?.highestTier).toBe(2);
+    expect(conversionGraph.planConversion('png', 'png', { offlineOnly: true })?.highestTier).toBe(2);
+    expect(conversionGraph.planConversion('gz', 'txt', { offlineOnly: true })?.highestTier).toBe(2);
+    expect(conversionGraph.planConversion('qoi', 'png', { offlineOnly: true })?.blockedByOfflineLock).toBe(true);
+    expect(conversionGraph.planConversion('ogg', 'wav', { offlineOnly: true })?.blockedByOfflineLock).toBe(true);
+    expect(conversionGraph.planConversion('opus', 'wav', { offlineOnly: true })?.blockedByOfflineLock).toBe(true);
+
+    // PDF with /Encrypt in trailer past 64 KB
+    const bigPdfBytes = new Uint8Array(72_000);
+    bigPdfBytes.set(new TextEncoder().encode('%PDF-1.7\n'), 0);
+    bigPdfBytes.set(new TextEncoder().encode('\ntrailer << /Encrypt 5 0 R >>\n%%EOF'), 71_900);
+    const inspected = await inspectFile(new File([bigPdfBytes], 'secret.pdf', { type: 'application/pdf' }));
+    expect(inspected.detectedFormatId).toBe('pdf');
+    expect(inspected.isEncrypted).toBe(true);
   });
 });

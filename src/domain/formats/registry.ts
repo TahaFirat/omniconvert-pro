@@ -264,14 +264,18 @@ function buildConversionEdges(): ConversionEdge[] {
   // Tier 2 On-Device Local Image Engine (works identically on iOS & Web offline!)
   const localRasterFormats = ['png', 'jpg', 'webp', 'bmp', 'gif', 'ico'];
   addMesh(localRasterFormats, ['png', 'jpg', 'webp', 'bmp', 'ico'], 'local_image', 2, 160, imgLoss, imgWarn);
+  // Same-format image compression & lossless EXIF stripping (JPG->JPG, PNG->PNG, WebP->WebP)
+  add('jpg', 'jpg', 'local_image', 2, 120, 4, undefined, true);
+  add('png', 'png', 'local_image', 2, 120, 0, undefined, true);
+  add('webp', 'webp', 'local_image', 2, 140, 4, undefined, true);
 
   // SVG -> Raster locally (Tier 2) with transparent WARN_RASTERIZE
   for (const t of ['png', 'jpg', 'webp', 'ico']) {
     add('svg', t, 'local_image', 2, 180, 10, 'WARN_RASTERIZE');
   }
 
-  // Tier 2 exotic local images (Rust Core / Local decoders)
-  addMesh(['tga', 'qoi', 'pnm', 'hdr', 'exr'], ['png', 'jpg', 'webp'], 'local_image', 2, 260, imgLoss);
+  // Exotic raster formats without native iOS/WebKit decoders route cleanly to Tier 3 Cloud ImageMagick
+  addMesh(['tga', 'qoi', 'pnm', 'hdr', 'exr'], ['png', 'jpg', 'webp'], 'cloud_imagemagick', 3, 2400, imgLoss);
 
   // --- TIER 1 & TIER 2 PDF & OCR ---
   // Images -> PDF directly on-device (Tier 2 pdf-lib / Tier 1 PDFKit)
@@ -314,7 +318,8 @@ function buildConversionEdges(): ConversionEdge[] {
   const audioLoss = (s: string, t: string) => (lossyAudio.has(s) && lossyAudio.has(t) ? 15 : lossyAudio.has(t) ? 8 : 0);
 
   addMesh(['wav', 'm4a', 'm4r', 'aac', 'caf', 'aiff'], ['wav', 'm4a', 'm4r'], 'ios_avfoundation', 1, 350, audioLoss, audioWarn);
-  addMesh(['mp3', 'flac', 'ogg', 'opus', 'alac', 'wav'], ['wav'], 'local_audio', 2, 300, () => 0);
+  // Only formats genuinely decodable by iOS CoreAudio/WebAudio stay in Tier 2 (OGG/Opus route to Tier 3 Cloud FFmpeg)
+  addMesh(['mp3', 'flac', 'alac', 'wav'], ['wav'], 'local_audio', 2, 300, () => 0);
   const allAudioCloud = ['wav', 'm4a', 'aac', 'caf', 'aiff', 'mp3', 'flac', 'ogg', 'opus', 'alac', 'wma', 'amr', 'ac3', 'dts', 'm4b'];
   addMesh(allAudioCloud, ['mp3', 'flac', 'ogg', 'opus', 'm4a', 'wav', 'aac'], 'cloud_ffmpeg', 3, 2500, audioLoss, audioWarn);
   addMesh(['mid'], ['mp3', 'wav'], 'cloud_ffmpeg', 3, 2800, () => 5);
@@ -365,6 +370,7 @@ function buildConversionEdges(): ConversionEdge[] {
 
   // --- TIER 2 & TIER 3 ARCHIVES ---
   addMesh(['zip', 'tar', 'gz', 'tgz'], ['zip', 'tar', 'gz', 'tgz'], 'local_archive', 2, 220, () => 0);
+  add('gz', 'txt', 'local_archive', 2, 90, 0);
   add('txt', 'gz', 'local_archive', 2, 90, 0);
   add('json', 'gz', 'local_archive', 2, 90, 0);
   add('csv', 'gz', 'local_archive', 2, 90, 0);

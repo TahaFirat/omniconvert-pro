@@ -854,8 +854,9 @@ export async function applyPdfTextEditsLocally(
           maxRenderedLineWidth = Math.max(...lines.map((l) => measureSafe(l, drawFontSize)), 0);
         }
 
-        // 1. Background Mask / Whiteout Patch
-        const shouldDrawBg = op.kind === 'replace' || op.kind === 'whiteout' || (op.bgColor && op.bgColor !== 'transparent');
+        // 1. Background Mask / Whiteout Patch (strictly honors 'transparent' on replace/add!)
+        const hasVisibleBg = Boolean(op.bgColor && op.bgColor !== 'transparent');
+        const shouldDrawBg = op.kind === 'whiteout' || hasVisibleBg;
         if (shouldDrawBg) {
           const padX = op.kind === 'replace' ? Math.max(1.5, op.fontSize * 0.14) : 1;
           const padTop = op.kind === 'replace' ? Math.max(1.2, op.fontSize * 0.12) : 1;

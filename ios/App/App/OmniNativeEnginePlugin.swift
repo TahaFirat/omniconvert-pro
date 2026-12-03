@@ -45,14 +45,73 @@ public class OmniNativeEnginePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "convertMedia", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "videoToGif", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "pdfToImages", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "unlockPdf", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "textToVectorPdf", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "renderPdfPreviewPage", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "openQuickLook", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "cleanupTempWorkspace", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getTempCacheSize", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getSharedInboxFiles", returnType: CAPPluginReturnPromise)
     ]
 
     private var activeQuickLookCoordinator: OmniQuickLookCoordinator?
+
+    /// Renders a PDFPage upright at exact pixel size (`scale = 1.0`), respecting CropBox AND /Rotate (0/90/180/270°).
+    private func renderPdfPageUpright(_ page: PDFPage, scale: CGFloat) -> UIImage {
+        let cropBox = page.bounds(for: .cropBox)
+        let rot = ((page.rotation % 360) + 360) % 360
+        let swapped = (rot == 90 || rot == 270)
+        let displayW = max(1, swapped ? cropBox.height : cropBox.width)
+        let displayH = max(1, swapped ? cropBox.width : cropBox.height)
+        let pixelSize = CGSize(
+            width: max(1, round(displayW * scale)),
+            height: max(1, round(displayH * scale))
+        )
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: pixelSize, format: format)
+        return renderer.image { ctx in
+            UIColor.white.set()
+            ctx.fill(CGRect(origin: .zero, size: pixelSize))
+            let cg = ctx.cgContext
+            cg.saveGState()
+            cg.translateBy(x: 0, y: pixelSize.height)
+            cg.scaleBy(x: 1.0, y: -1.0)
+            if let cgPage = page.pageRef {
+                let targetRect = CGRect(origin: .zero, size: pixelSize)
+                let drawTransform = cgPage.getDrawingTransform(
+                    .cropBox,
+                    rect: targetRect,
+                    rotate: 0,
+                    preserveAspectRatio: true
+                )
+                cg.concatenate(drawTransform)
+                cg.drawPDFPage(cgPage)
+            } else {
+                cg.scaleBy(x: scale, y: scale)
+                page.draw(with: .cropBox, to: cg)
+            }
+            cg.restoreGState()
+        }
+    }
+
+    private func openAndUnlockPdf(data: Data, password: String?) -> (doc: PDFDocument?, error: String?) {
+        guard let pdfDoc = PDFDocument(data: data) else {
+            return (nil, "PDF belgesi açılamadı veya bozuk.")
+        }
+        if pdfDoc.isLocked {
+            if let pw = password, !pw.isEmpty {
+                if !pdfDoc.unlock(withPassword: pw) {
+                    return (nil, "Girilen PDF şifresi hatalı.")
+                }
+            } else {
+                return (nil, "Bu PDF şifreli. Devam etmek için dosya şifresini girin.")
+            }
+        }
+        return (pdfDoc, nil)
+    }
 
     @objc public func isAvailable(_ call: CAPPluginCall) {
         call.resolve([
@@ -115,6 +174,33 @@ public class OmniNativeEnginePlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    /// Unlocks a password-protected PDF natively via Apple PDFKit so downstream tools can split, merge, or edit it.
+    @objc public func unlockPdf(_ call: CAPPluginCall) {
+        guard let base64 = call.getString("base64Data"),
+              let inputData = Data(base64Encoded: base64) else {
+            call.reject("Invalid base64 PDF input")
+            return
+        }
+        let password = call.getString("password") ?? ""
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let (doc, err) = self.openAndUnlockPdf(data: inputData, password: password)
+            guard let pdfDoc = doc else {
+                call.reject(err ?? "PDF kilidi açılamadı.")
+                return
+            }
+            guard let unlockedData = pdfDoc.dataRepresentation() else {
+                call.reject("PDF verisi dışa aktarılamadı.")
+                return
+            }
+            call.resolve([
+                "base64Data": unlockedData.base64EncodedString(),
+                "mime": "application/pdf",
+                "sizeBytes": unlockedData.count
+            ])
+        }
+    }
+
     /// Tier 1 Hardware Image Conversion via Apple ImageIO / CoreImage
     /// Bakes EXIF orientation BEFORE stripping EXIF/GPS so portrait iPhone photos never rotate sideways.
     @objc public func convertImage(_ call: CAPPluginCall) {
@@ -135,7 +221,6 @@ public class OmniNativeEnginePlugin: CAPPlugin, CAPBridgedPlugin {
                 return
             }
 
-            // Read intrinsic pixel dimensions to bake EXIF orientation accurately even when not resizing
             let propsDict = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
             let srcW = propsDict?[kCGImagePropertyPixelWidth] as? Int ?? 4096
             let srcH = propsDict?[kCGImagePropertyPixelHeight] as? Int ?? 4096
@@ -168,8 +253,9 @@ public class OmniNativeEnginePlugin: CAPPlugin, CAPBridgedPlugin {
                 utType = .tiff
                 outMime = "image/tiff"
             case "webp":
-                utType = .webP
-                outMime = "image/webp"
+                // iOS CGImageDestination does not support encoding WebP; reject cleanly so JS uses pure-TS VP8L WebP encoder
+                call.reject("ImageIO destination unsupported for webp")
+                return
             default:
                 utType = .jpeg
                 outMime = "image/jpeg"
@@ -187,7 +273,6 @@ public class OmniNativeEnginePlugin: CAPPlugin, CAPBridgedPlugin {
             }
 
             var renderImage = decoded
-            // Flatten alpha onto white when exporting transparent PNG/TIFF/HEIC to opaque JPEG
             if utType == .jpeg {
                 let alpha = decoded.alphaInfo
                 if alpha == .first || alpha == .last || alpha == .premultipliedFirst || alpha == .premultipliedLast {
@@ -240,7 +325,9 @@ public class OmniNativeEnginePlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    /// Tier 1 On-Device Offline OCR via Apple Vision (VNRecognizeTextRequest)
+    /// Tier 1 On-Device Offline Text Extraction & Vision OCR:
+    /// - For digital PDFs: extracts exact selectable native PDFKit text first (up to 100 pages, 100% accurate!).
+    /// - For scanned PDF pages (<5 native chars) or images: runs Apple Vision VNRecognizeTextRequest upright!
     @objc public func recognizeTextOcr(_ call: CAPPluginCall) {
         guard let base64 = call.getString("base64Data"),
               let inputData = Data(base64Encoded: base64) else {
@@ -249,6 +336,7 @@ public class OmniNativeEnginePlugin: CAPPlugin, CAPBridgedPlugin {
         }
 
         let sourceFormat = (call.getString("sourceFormat") ?? "png").lowercased()
+        let password = call.getString("password")
         let lang = (call.getString("language") ?? "tr").lowercased()
         let recognitionLangs: [String]
         switch lang {
@@ -259,57 +347,80 @@ public class OmniNativeEnginePlugin: CAPPlugin, CAPBridgedPlugin {
         }
 
         DispatchQueue.global(qos: .userInitiated).async {
-            var imagesToScan: [CGImage] = []
-
-            if sourceFormat == "pdf", let pdfDoc = PDFDocument(data: inputData) {
-                let pageCap = min(pdfDoc.pageCount, 30)
-                for idx in 0..<pageCap {
-                    guard let page = pdfDoc.page(at: idx) else { continue }
-                    let bounds = page.bounds(for: .mediaBox)
-                    let scale: CGFloat = 2.0
-                    let size = CGSize(width: bounds.width * scale, height: bounds.height * scale)
-                    let renderer = UIGraphicsImageRenderer(size: size)
-                    let img = renderer.image { ctx in
-                        UIColor.white.set()
-                        ctx.fill(CGRect(origin: .zero, size: size))
-                        ctx.cgContext.translateBy(x: 0, y: size.height)
-                        ctx.cgContext.scaleBy(x: scale, y: -scale)
-                        page.draw(with: .mediaBox, to: ctx.cgContext)
-                    }
-                    if let cg = img.cgImage {
-                        imagesToScan.append(cg)
-                    }
-                }
-            } else if let uiImage = UIImage(data: inputData), let cg = uiImage.cgImage {
-                imagesToScan.append(cg)
-            }
-
-            guard !imagesToScan.isEmpty else {
-                call.reject("Could not extract raster frames for Vision OCR")
-                return
-            }
-
             var pageTexts: [String] = []
             var totalConfidence: Float = 0
             var observationCount = 0
 
-            for cgImage in imagesToScan {
+            func runVision(on cgImage: CGImage) throws -> String {
                 let request = VNRecognizeTextRequest()
                 request.recognitionLevel = .accurate
                 request.usesLanguageCorrection = true
                 request.recognitionLanguages = recognitionLangs
 
                 let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-                do {
-                    try handler.perform([request])
-                    let observations = request.results ?? []
-                    let lines = observations.compactMap { obs -> String? in
-                        guard let top = obs.topCandidates(1).first else { return nil }
-                        totalConfidence += top.confidence
-                        observationCount += 1
-                        return top.string
+                try handler.perform([request])
+                let observations = request.results ?? []
+                let lines = observations.compactMap { obs -> String? in
+                    guard let top = obs.topCandidates(1).first else { return nil }
+                    totalConfidence += top.confidence
+                    observationCount += 1
+                    return top.string
+                }
+                return lines.joined(separator: "\n")
+            }
+
+            if sourceFormat == "pdf" {
+                let (doc, err) = self.openAndUnlockPdf(data: inputData, password: password)
+                guard let pdfDoc = doc else {
+                    call.reject(err ?? "PDF açılamadı")
+                    return
+                }
+                let pageCap = min(pdfDoc.pageCount, 100)
+                var ocrPagesUsed = 0
+                for idx in 0..<pageCap {
+                    guard let page = pdfDoc.page(at: idx) else { continue }
+                    let nativeText = (page.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if nativeText.count >= 5 {
+                        pageTexts.append(nativeText)
+                        continue
                     }
-                    pageTexts.append(lines.joined(separator: "\n"))
+                    // Scanned page -> render upright & run Apple Vision OCR (cap OCR raster pages at 30)
+                    if ocrPagesUsed >= 30 { continue }
+                    ocrPagesUsed += 1
+                    let rendered = self.renderPdfPageUpright(page, scale: 2.0)
+                    if let cg = rendered.cgImage {
+                        do {
+                            let ocrText = try runVision(on: cg)
+                            if !ocrText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                pageTexts.append(ocrText)
+                            }
+                        } catch {
+                            call.reject("Vision OCR failed: \(error.localizedDescription)")
+                            return
+                        }
+                    }
+                }
+            } else {
+                // Bake EXIF orientation via ImageIO so portrait photos OCR upright!
+                var cgImage: CGImage?
+                if let src = CGImageSourceCreateWithData(inputData as CFData, nil) {
+                    let opts: [CFString: Any] = [
+                        kCGImageSourceCreateThumbnailFromImageAlways: true,
+                        kCGImageSourceCreateThumbnailWithTransform: true,
+                        kCGImageSourceThumbnailMaxPixelSize: 3200
+                    ]
+                    cgImage = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+                        ?? CGImageSourceCreateImageAtIndex(src, 0, nil)
+                }
+                if cgImage == nil, let uiImg = UIImage(data: inputData) {
+                    cgImage = uiImg.cgImage
+                }
+                guard let cg = cgImage else {
+                    call.reject("Görsel OCR için çözümlenemedi.")
+                    return
+                }
+                do {
+                    pageTexts.append(try runVision(on: cg))
                 } catch {
                     call.reject("Vision OCR failed: \(error.localizedDescription)")
                     return
@@ -324,37 +435,35 @@ public class OmniNativeEnginePlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    /// Fast hardware PDFKit single-page renderer for inline multi-page preview (1-based pageNumber)
+    /// Fast hardware PDFKit single-page renderer for inline multi-page preview (1-based pageNumber, upright rotation-safe)
     @objc public func renderPdfPreviewPage(_ call: CAPPluginCall) {
         guard let base64 = call.getString("base64Data"),
-              let inputData = Data(base64Encoded: base64),
-              let pdfDoc = PDFDocument(data: inputData),
-              pdfDoc.pageCount > 0 else {
-            call.reject("PDFKit could not open PDF document")
+              let inputData = Data(base64Encoded: base64) else {
+            call.reject("Invalid base64 PDF input")
             return
         }
-
-        let requestedPage = max(1, min(pdfDoc.pageCount, call.getInt("pageNumber") ?? 1))
+        let password = call.getString("password")
+        let requestedPageNum = call.getInt("pageNumber") ?? 1
         let maxWidth = CGFloat(max(320, min(1800, call.getInt("maxWidth") ?? 1100)))
 
         DispatchQueue.global(qos: .userInitiated).async {
-            guard let page = pdfDoc.page(at: requestedPage - 1) else {
+            let (doc, err) = self.openAndUnlockPdf(data: inputData, password: password)
+            guard let pdfDoc = doc, pdfDoc.pageCount > 0 else {
+                call.reject(err ?? "PDFKit could not open PDF document")
+                return
+            }
+
+            let safePage = max(1, min(pdfDoc.pageCount, requestedPageNum))
+            guard let page = pdfDoc.page(at: safePage - 1) else {
                 call.reject("Requested PDF page out of range")
                 return
             }
-            let bounds = page.bounds(for: .mediaBox)
-            let safeW = max(bounds.width, 1)
-            let safeH = max(bounds.height, 1)
-            let scale = min(maxWidth / safeW, 2.5)
-            let size = CGSize(width: safeW * scale, height: safeH * scale)
-            let renderer = UIGraphicsImageRenderer(size: size)
-            let image = renderer.image { ctx in
-                UIColor.white.set()
-                ctx.fill(CGRect(origin: .zero, size: size))
-                ctx.cgContext.translateBy(x: 0, y: size.height)
-                ctx.cgContext.scaleBy(x: scale, y: -scale)
-                page.draw(with: .mediaBox, to: ctx.cgContext)
-            }
+
+            let cropBox = page.bounds(for: .cropBox)
+            let rot = ((page.rotation % 360) + 360) % 360
+            let displayW = max(1, (rot == 90 || rot == 270) ? cropBox.height : cropBox.width)
+            let scale = min(maxWidth / displayW, 2.5)
+            let image = self.renderPdfPageUpright(page, scale: scale)
 
             guard let jpgData = image.jpegData(compressionQuality: 0.86) else {
                 call.reject("Failed to encode PDF preview page")
@@ -365,14 +474,13 @@ public class OmniNativeEnginePlugin: CAPPlugin, CAPBridgedPlugin {
                 "base64Data": jpgData.base64EncodedString(),
                 "mime": "image/jpeg",
                 "pageCount": pdfDoc.pageCount,
-                "width": Int(size.width),
-                "height": Int(size.height)
+                "width": Int(image.size.width),
+                "height": Int(image.size.height)
             ])
         }
     }
 
     /// Tier 1 Native Vector UTF-8 PDF Renderer (CoreText / UIGraphicsPDFRenderer)
-    /// Produces crisp, 100% searchable Turkish/Unicode vector PDFs (~15 KB/page instead of bloated PNG pages).
     @objc public func textToVectorPdf(_ call: CAPPluginCall) {
         let text = call.getString("text") ?? ""
         DispatchQueue.global(qos: .userInitiated).async {
@@ -426,31 +534,34 @@ public class OmniNativeEnginePlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    /// Tier 1 Hardware PDFKit Page Rendering (PDF -> PNG/JPG)
+    /// Tier 1 Hardware PDFKit Page Rendering (PDF -> PNG/JPG, supports arbitrary 1-based pageNumber, password & rotation!)
     @objc public func pdfToImages(_ call: CAPPluginCall) {
         guard let base64 = call.getString("base64Data"),
-              let inputData = Data(base64Encoded: base64),
-              let pdfDoc = PDFDocument(data: inputData),
-              let firstPage = pdfDoc.page(at: 0) else {
-            call.reject("PDFKit could not open PDF document")
+              let inputData = Data(base64Encoded: base64) else {
+            call.reject("Invalid base64 PDF input")
             return
         }
 
         let targetFormat = (call.getString("targetFormat") ?? "png").lowercased()
         let dpi = max(72, min(300, call.getInt("dpi") ?? 150))
+        let requestedPage = call.getInt("pageNumber") ?? 1
+        let password = call.getString("password")
 
         DispatchQueue.global(qos: .userInitiated).async {
-            let bounds = firstPage.bounds(for: .mediaBox)
-            let scale = CGFloat(dpi) / 72.0
-            let size = CGSize(width: bounds.width * scale, height: bounds.height * scale)
-            let renderer = UIGraphicsImageRenderer(size: size)
-            let image = renderer.image { ctx in
-                UIColor.white.set()
-                ctx.fill(CGRect(origin: .zero, size: size))
-                ctx.cgContext.translateBy(x: 0, y: size.height)
-                ctx.cgContext.scaleBy(x: scale, y: -scale)
-                firstPage.draw(with: .mediaBox, to: ctx.cgContext)
+            let (doc, err) = self.openAndUnlockPdf(data: inputData, password: password)
+            guard let pdfDoc = doc, pdfDoc.pageCount > 0 else {
+                call.reject(err ?? "PDFKit could not open PDF document")
+                return
             }
+
+            let safePage = max(1, min(pdfDoc.pageCount, requestedPage))
+            guard let page = pdfDoc.page(at: safePage - 1) else {
+                call.reject("Requested PDF page out of range")
+                return
+            }
+
+            let scale = CGFloat(dpi) / 72.0
+            let image = self.renderPdfPageUpright(page, scale: scale)
 
             let outData: Data?
             let mime: String
@@ -470,13 +581,13 @@ public class OmniNativeEnginePlugin: CAPPlugin, CAPBridgedPlugin {
             call.resolve([
                 "base64Data": data.base64EncodedString(),
                 "mime": mime,
-                "sizeBytes": data.count
+                "sizeBytes": data.count,
+                "pageCount": pdfDoc.pageCount
             ])
         }
     }
 
-    /// Tier 1 Hardware Media Transcode via AVFoundation / VideoToolbox (Zero GPL)
-    /// Supports MP4 (480p/720p/1080p), MOV, M4A audio extraction, M4R (30s iPhone ringtone), and PCM WAV.
+    /// Tier 1 Hardware Media Transcode via AVFoundation / VideoToolbox (Zero GPL, OOM-safe for large videos!)
     @objc public func convertMedia(_ call: CAPPluginCall) {
         guard let inputPath = call.getString("inputPath") else {
             call.reject("Missing inputPath")
@@ -491,6 +602,11 @@ public class OmniNativeEnginePlugin: CAPPlugin, CAPBridgedPlugin {
 
         if targetFormat == "wav" {
             exportAudioToWav(asset: asset, call: call)
+            return
+        }
+
+        if (targetFormat == "m4a" || targetFormat == "m4r") && asset.tracks(withMediaType: .audio).isEmpty {
+            call.reject("Bu medya dosyasında ses kanalı bulunamadı.")
             return
         }
 
@@ -522,6 +638,10 @@ public class OmniNativeEnginePlugin: CAPPlugin, CAPBridgedPlugin {
             preset = effectiveRes == "1080p" ? AVAssetExportPreset1920x1080 : (effectiveRes == "480p" ? AVAssetExportPreset640x480 : AVAssetExportPreset1280x720)
             fileType = .mov
             mime = "video/quicktime"
+        case "m4v":
+            preset = effectiveRes == "1080p" ? AVAssetExportPreset1920x1080 : (effectiveRes == "480p" ? AVAssetExportPreset640x480 : AVAssetExportPreset1280x720)
+            fileType = .m4v
+            mime = "video/x-m4v"
         default:
             preset = effectiveRes == "1080p" ? AVAssetExportPreset1920x1080 : (effectiveRes == "480p" ? AVAssetExportPreset640x480 : AVAssetExportPreset1280x720)
             fileType = .mp4
@@ -533,11 +653,12 @@ public class OmniNativeEnginePlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
 
-        let workDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("job_\(UUID().uuidString)", isDirectory: true)
-        try? FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
+        let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let outDir = cachesDir.appendingPathComponent("omniconvert_out", isDirectory: true)
+        try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
         let exportExt = targetFormat == "m4r" ? "m4a" : targetFormat
-        let outputURL = workDir.appendingPathComponent("output.\(exportExt)")
+        let outputURL = outDir.appendingPathComponent("out_\(UUID().uuidString).\(exportExt)")
 
         exporter.outputURL = outputURL
         exporter.outputFileType = fileType
@@ -553,20 +674,31 @@ public class OmniNativeEnginePlugin: CAPPlugin, CAPBridgedPlugin {
         exporter.exportAsynchronously {
             switch exporter.status {
             case .completed:
-                if let data = try? Data(contentsOf: outputURL) {
-                    defer { try? FileManager.default.removeItem(at: workDir) }
+                let fileAttrs = try? FileManager.default.attributesOfItem(atPath: outputURL.path)
+                let fileSize = (fileAttrs?[.size] as? Int) ?? 0
+                // For small outputs (<= 12 MB), return inline base64 & delete immediately;
+                // for large videos (> 12 MB), stream via Capacitor file URL to prevent iOS WKWebView OOM!
+                if fileSize > 0 && fileSize <= 12 * 1024 * 1024, let data = try? Data(contentsOf: outputURL) {
+                    try? FileManager.default.removeItem(at: outputURL)
                     call.resolve([
-                        "outputPath": outputURL.path,
+                        "outputPath": "",
                         "base64Data": data.base64EncodedString(),
                         "mime": mime,
                         "sizeBytes": data.count
                     ])
+                } else if fileSize > 0 {
+                    call.resolve([
+                        "outputPath": outputURL.path,
+                        "nativeUri": outputURL.absoluteString,
+                        "mime": mime,
+                        "sizeBytes": fileSize
+                    ])
                 } else {
-                    try? FileManager.default.removeItem(at: workDir)
-                    call.reject("Failed to read exported media bytes")
+                    try? FileManager.default.removeItem(at: outputURL)
+                    call.reject("Dönüştürülen medya dosyası boş oluştu.")
                 }
             default:
-                try? FileManager.default.removeItem(at: workDir)
+                try? FileManager.default.removeItem(at: outputURL)
                 call.reject(exporter.error?.localizedDescription ?? "AVFoundation export failed")
             }
         }
@@ -576,7 +708,7 @@ public class OmniNativeEnginePlugin: CAPPlugin, CAPBridgedPlugin {
     private func exportAudioToWav(asset: AVURLAsset, call: CAPPluginCall) {
         DispatchQueue.global(qos: .userInitiated).async {
             guard let audioTrack = asset.tracks(withMediaType: .audio).first else {
-                call.reject("No audio track found in media file")
+                call.reject("Bu medya dosyasında ses kanalı bulunamadı.")
                 return
             }
             do {
@@ -592,7 +724,10 @@ public class OmniNativeEnginePlugin: CAPPlugin, CAPBridgedPlugin {
                 ]
                 let trackOutput = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: outputSettings)
                 reader.add(trackOutput)
-                reader.startReading()
+                guard reader.startReading() else {
+                    call.reject(reader.error?.localizedDescription ?? "Ses akışı okunamadı.")
+                    return
+                }
 
                 var pcmData = Data()
                 while reader.status == .reading, let sample = trackOutput.copyNextSampleBuffer() {
@@ -608,13 +743,33 @@ public class OmniNativeEnginePlugin: CAPPlugin, CAPBridgedPlugin {
                     }
                 }
 
+                guard reader.status == .completed, !pcmData.isEmpty else {
+                    call.reject(reader.error?.localizedDescription ?? "Ses PCM verisi çıkarılamadı.")
+                    return
+                }
+
                 let wavData = self.wrapPcmAsWav(pcmData: pcmData, sampleRate: 44100, channels: 2, bitsPerSample: 16)
-                call.resolve([
-                    "outputPath": "",
-                    "base64Data": wavData.base64EncodedString(),
-                    "mime": "audio/wav",
-                    "sizeBytes": wavData.count
-                ])
+                if wavData.count <= 12 * 1024 * 1024 {
+                    call.resolve([
+                        "outputPath": "",
+                        "base64Data": wavData.base64EncodedString(),
+                        "mime": "audio/wav",
+                        "sizeBytes": wavData.count
+                    ])
+                } else {
+                    let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+                        ?? FileManager.default.temporaryDirectory
+                    let outDir = cachesDir.appendingPathComponent("omniconvert_out", isDirectory: true)
+                    try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+                    let outURL = outDir.appendingPathComponent("out_\(UUID().uuidString).wav")
+                    try wavData.write(to: outURL, options: .atomic)
+                    call.resolve([
+                        "outputPath": outURL.path,
+                        "nativeUri": outURL.absoluteString,
+                        "mime": "audio/wav",
+                        "sizeBytes": wavData.count
+                    ])
+                }
             } catch {
                 call.reject("WAV extraction failed: \(error.localizedDescription)")
             }
@@ -658,7 +813,7 @@ public class OmniNativeEnginePlugin: CAPPlugin, CAPBridgedPlugin {
         DispatchQueue.global(qos: .userInitiated).async {
             let asset = AVURLAsset(url: URL(fileURLWithPath: inputPath))
             let totalSec = min(CMTimeGetSeconds(asset.duration), maxDur)
-            guard totalSec > 0 else {
+            guard totalSec.isFinite && totalSec > 0 else {
                 call.reject("Video duration is invalid")
                 return
             }
@@ -715,23 +870,63 @@ public class OmniNativeEnginePlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    /// Zero-residual cleanup of orphan temporary job directories.
+    private func directoryByteSize(_ url: URL) -> Int {
+        let fm = FileManager.default
+        var total = 0
+        if let enumerator = fm.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey], options: []) {
+            for case let fileURL as URL in enumerator {
+                if let sz = try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                    total += sz
+                }
+            }
+        } else if let attrs = try? fm.attributesOfItem(atPath: url.path), let sz = attrs[.size] as? Int {
+            total += sz
+        }
+        return total
+    }
+
+    private func omniTempUrls() -> [URL] {
+        let fm = FileManager.default
+        var results: [URL] = []
+        let prefixes = ["job_", "omniconvert_share", "omniconvert_ql", "omniconvert_out", "omni_media_in_"]
+
+        let dirs = [
+            fm.temporaryDirectory,
+            fm.urls(for: .cachesDirectory, in: .userDomainMask).first
+        ].compactMap { $0 }
+
+        for dir in dirs {
+            if let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+                for url in items {
+                    let name = url.lastPathComponent
+                    if prefixes.contains(where: { name.hasPrefix($0) }) {
+                        results.append(url)
+                    }
+                }
+            }
+        }
+        return results
+    }
+
+    /// Reports actual disk usage across BOTH tmp/ and Library/Caches/ OmniConvert temp folders.
+    @objc public func getTempCacheSize(_ call: CAPPluginCall) {
+        DispatchQueue.global(qos: .utility).async {
+            let total = self.omniTempUrls().reduce(0) { $0 + self.directoryByteSize($1) }
+            call.resolve(["totalBytes": total])
+        }
+    }
+
+    /// Zero-residual cleanup of orphan temporary job/share/media files across BOTH tmp/ and Library/Caches/.
     @objc public func cleanupTempWorkspace(_ call: CAPPluginCall) {
         DispatchQueue.global(qos: .utility).async {
             let fm = FileManager.default
-            let tmp = fm.temporaryDirectory
             var cleanedBytes = 0
             var removedDirs = 0
 
-            if let items = try? fm.contentsOfDirectory(at: tmp, includingPropertiesForKeys: [.fileSizeKey]) {
-                for url in items where url.lastPathComponent.hasPrefix("job_") || url.lastPathComponent.hasPrefix("omniconvert_share_") || url.lastPathComponent.hasPrefix("omniconvert_ql") {
-                    if let attrs = try? fm.attributesOfItem(atPath: url.path),
-                       let sz = attrs[.size] as? Int {
-                        cleanedBytes += sz
-                    }
-                    try? fm.removeItem(at: url)
-                    removedDirs += 1
-                }
+            for url in self.omniTempUrls() {
+                cleanedBytes += self.directoryByteSize(url)
+                try? fm.removeItem(at: url)
+                removedDirs += 1
             }
 
             call.resolve([
@@ -741,20 +936,28 @@ public class OmniNativeEnginePlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    /// Reads files handed off via iOS Open-In inbox and immediately removes them after handoff.
+    /// Reads files handed off via iOS Open-In inbox and removes them after handoff (supports up to 50 MB).
     @objc public func getSharedInboxFiles(_ call: CAPPluginCall) {
         DispatchQueue.global(qos: .userInitiated).async {
             let fm = FileManager.default
             let inboxDir = fm.temporaryDirectory.appendingPathComponent("omniconvert_inbox", isDirectory: true)
-            guard let urls = try? fm.contentsOfDirectory(at: inboxDir, includingPropertiesForKeys: nil) else {
-                call.resolve(["files": []])
+            guard let urls = try? fm.contentsOfDirectory(at: inboxDir, includingPropertiesForKeys: [.fileSizeKey]) else {
+                call.resolve(["files": [], "skippedLargeCount": 0])
                 return
             }
 
             var out: [[String: Any]] = []
+            var skippedLargeCount = 0
+            let maxInboxBytes = 50 * 1024 * 1024
+
             for url in urls {
                 defer { try? fm.removeItem(at: url) }
-                guard let data = try? Data(contentsOf: url), data.count <= 25 * 1024 * 1024 else {
+                let sz = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                if sz > maxInboxBytes {
+                    skippedLargeCount += 1
+                    continue
+                }
+                guard let data = try? Data(contentsOf: url), !data.isEmpty else {
                     continue
                 }
                 let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
@@ -764,7 +967,10 @@ public class OmniNativeEnginePlugin: CAPPlugin, CAPBridgedPlugin {
                     "mime": mime
                 ])
             }
-            call.resolve(["files": out])
+            call.resolve([
+                "files": out,
+                "skippedLargeCount": skippedLargeCount
+            ])
         }
     }
 }

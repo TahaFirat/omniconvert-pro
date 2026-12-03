@@ -64,7 +64,14 @@ interface PdfEditorScreenProps {
 }
 
 export const PdfEditorScreen: React.FC<PdfEditorScreenProps> = ({ initialFile, onClose }) => {
-  const { dict, settings, showToast, consumePdfExportProAccess, recordEditedPdfResult } = useApp();
+  const {
+    dict,
+    settings,
+    showToast,
+    consumePdfExportProAccess,
+    refundPdfExportProAccess,
+    recordEditedPdfResult,
+  } = useApp();
   const copy = dict.pdfEditor;
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -101,14 +108,18 @@ export const PdfEditorScreen: React.FC<PdfEditorScreenProps> = ({ initialFile, o
   const [matches, setMatches] = useState<PdfSearchMatch[]>([]);
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
 
-  // Dragging state for newly added text boxes
+  // Dragging state for newly added text boxes (tracks moved flag so trailing click never resets dragged coords!)
   const dragRef = useRef<{
     opId: string;
     startClientX: number;
     startClientY: number;
     origX: number;
     origY: number;
+    moved: boolean;
   } | null>(null);
+  const suppressNextAddedClickRef = useRef(false);
+  const pageIndexRef = useRef(pageIndex);
+  pageIndexRef.current = pageIndex;
 
   const commitOps = useCallback((nextOps: PdfTextPatchOp[]) => {
     setHistoryStack((prev) => {
@@ -232,7 +243,7 @@ export const PdfEditorScreen: React.FC<PdfEditorScreenProps> = ({ initialFile, o
     };
   }, [pageIndex]);
 
-  // Live Find across ALL pages
+  // Live Find across ALL pages (excludes `pageIndex` from deps so navigating to page 2+ matches never snaps back!)
   useEffect(() => {
     if (!searchOpen || !findQuery.trim() || !sessionRef.current) {
       setMatches([]);
@@ -245,7 +256,7 @@ export const PdfEditorScreen: React.FC<PdfEditorScreenProps> = ({ initialFile, o
         if (!cancelled) {
           setMatches(found);
           setActiveMatchIdx(0);
-          if (found.length > 0 && found[0].pageIndex !== pageIndex) {
+          if (found.length > 0 && found[0].pageIndex !== pageIndexRef.current) {
             setPageIndex(found[0].pageIndex);
           }
         }
@@ -255,7 +266,7 @@ export const PdfEditorScreen: React.FC<PdfEditorScreenProps> = ({ initialFile, o
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [searchOpen, findQuery, matchCase, pageIndex]);
+  }, [searchOpen, findQuery, matchCase]);
 
   const handleFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -486,17 +497,19 @@ export const PdfEditorScreen: React.FC<PdfEditorScreenProps> = ({ initialFile, o
     setActiveDraft((prev) => (prev ? { ...prev, x: Math.max(0, prev.x + dx), y: Math.max(0, prev.y + dy) } : null));
   };
 
-  // Drag handlers for added/freeform boxes
+  // Drag handlers for added/freeform boxes (commits final coords cleanly without onClick snap-back!)
   const handleAddedPointerDown = (e: React.PointerEvent, op: PdfTextPatchOp) => {
     e.stopPropagation();
-    setActiveDraft({ ...op });
+    setActiveDraft((prev) => (prev && prev.id === op.id ? prev : { ...op }));
     dragRef.current = {
       opId: op.id,
       startClientX: e.clientX,
       startClientY: e.clientY,
       origX: op.x,
       origY: op.y,
+      moved: false,
     };
+    suppressNextAddedClickRef.current = false;
     (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
   };
 
@@ -506,14 +519,20 @@ export const PdfEditorScreen: React.FC<PdfEditorScreenProps> = ({ initialFile, o
     const dx = (e.clientX - drag.startClientX) / displayScale;
     const dy = (e.clientY - drag.startClientY) / displayScale;
     if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+    drag.moved = true;
+    const maxX = pageData ? Math.max(0, pageData.widthPt - 24) : 9999;
+    const maxY = pageData ? Math.max(0, pageData.heightPt - 18) : 9999;
+    const nextX = Math.min(maxX, Math.max(0, drag.origX + dx));
+    const nextY = Math.min(maxY, Math.max(0, drag.origY + dy));
     setActiveDraft((prev) =>
-      prev && prev.id === drag.opId
-        ? { ...prev, x: Math.max(0, drag.origX + dx), y: Math.max(0, drag.origY + dy) }
-        : prev,
+      prev && prev.id === drag.opId ? { ...prev, x: nextX, y: nextY } : prev,
     );
   };
 
   const handleAddedPointerUp = () => {
+    if (dragRef.current?.moved) {
+      suppressNextAddedClickRef.current = true;
+    }
     dragRef.current = null;
   };
 
@@ -619,7 +638,8 @@ export const PdfEditorScreen: React.FC<PdfEditorScreenProps> = ({ initialFile, o
     if (finalOps.length === 0) return;
 
     // Export / Save Gate: free users can open & edit freely on canvas, then use their 1 daily free Pro trial or upgrade to Pro on Save!
-    if (!consumePdfExportProAccess()) {
+    const reservation = consumePdfExportProAccess();
+    if (!reservation) {
       return;
     }
 
@@ -632,6 +652,7 @@ export const PdfEditorScreen: React.FC<PdfEditorScreenProps> = ({ initialFile, o
       showToast(interpolate(copy.savedToast, { count: result.editCount }));
       onClose();
     } catch (err) {
+      refundPdfExportProAccess(reservation);
       showToast(err instanceof Error ? err.message : 'PDF kaydedilemedi');
     } finally {
       setSaving(false);
@@ -1158,7 +1179,11 @@ export const PdfEditorScreen: React.FC<PdfEditorScreenProps> = ({ initialFile, o
                     onPointerUp={handleAddedPointerUp}
                     onClick={(e) => {
                       e.stopPropagation();
-                      setActiveDraft({ ...op });
+                      if (suppressNextAddedClickRef.current) {
+                        suppressNextAddedClickRef.current = false;
+                        return;
+                      }
+                      setActiveDraft((prev) => (prev && prev.id === op.id ? prev : { ...op }));
                     }}
                     style={{
                       position: 'absolute',

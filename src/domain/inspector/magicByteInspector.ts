@@ -469,11 +469,38 @@ export function inspectBytes(
 }
 
 /**
- * Memory-safe File inspector: slices ONLY the first 64 KB of any File (even 2 GB videos!).
+ * Memory-safe File inspector: slices ONLY the first 64 KB (plus last 16 KB tail for PDF /Encrypt trailers!)
+ * without loading entire large files into RAM.
  */
 export async function inspectFile(file: File): Promise<FileInspectionResult> {
   const slice = file.slice(0, SECURITY_GUARDS.MAGIC_HEADER_BYTES);
   const buffer = await slice.arrayBuffer();
   const headerBytes = new Uint8Array(buffer);
-  return inspectBytes(headerBytes, file.name, file.size);
+  const res = inspectBytes(headerBytes, file.name, file.size);
+
+  // Many encrypted PDFs place their /Encrypt dictionary in the trailer at the END of the file!
+  if (
+    res.detectedFormatId === 'pdf' &&
+    !res.isEncrypted &&
+    file.size > SECURITY_GUARDS.MAGIC_HEADER_BYTES
+  ) {
+    try {
+      const tailStart = Math.max(0, file.size - 16_384);
+      const tailBuf = await file.slice(tailStart, file.size).arrayBuffer();
+      const tailAscii = bytesToAscii(new Uint8Array(tailBuf));
+      if (tailAscii.includes('/Encrypt')) {
+        return {
+          ...res,
+          isEncrypted: true,
+          warnings: res.warnings.includes('BLOCK_ENCRYPTED')
+            ? res.warnings
+            : [...res.warnings, 'BLOCK_ENCRYPTED'],
+        };
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  return res;
 }

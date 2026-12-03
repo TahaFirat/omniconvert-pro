@@ -12,6 +12,7 @@ import { StatusBar, Style } from '@capacitor/status-bar';
 import {
   DICTIONARIES,
   detectDefaultLocale,
+  interpolate,
   type Dictionary,
   type LocaleCode,
 } from '../core/i18n';
@@ -19,7 +20,6 @@ import { MONETIZATION_CONFIG } from '../core/constants';
 import { OmniError } from '../core/errors';
 import { buildRenamedFileName, splitFileName } from '../core/fileNameUtils';
 import {
-  createInitialEntitlementState,
   type EntitlementState,
   type StoreProductPriceMap,
 } from '../domain/entities/billing';
@@ -52,6 +52,7 @@ import {
   type ThemeMode,
 } from '../infrastructure/storage/localDb';
 import {
+  applyStoreKitSnapshot,
   fetchStoreKitPrices,
   getBatchLimit,
   getPresetLimit,
@@ -92,7 +93,8 @@ interface AppContextValue {
   pdfEditorFile: File | null;
   openPdfEditor: (file?: File | null) => void;
   closePdfEditor: () => void;
-  consumePdfExportProAccess: () => boolean;
+  consumePdfExportProAccess: () => ProTrialReservation | null;
+  refundPdfExportProAccess: (reservation: ProTrialReservation) => void;
   recordEditedPdfResult: (
     sourceFile: File,
     editedBlob: Blob,
@@ -149,8 +151,11 @@ interface AppContextValue {
   entitlements: EntitlementState;
   storePrices: StoreProductPriceMap;
   refreshStorePrices: () => Promise<void>;
-  buyProduct: (productId: string) => Promise<{ purchased: boolean; errorMessage?: string }>;
-  restorePurchases: () => Promise<void>;
+  buyProduct: (
+    productId: string,
+  ) => Promise<{ purchased: boolean; cancelled?: boolean; pending?: boolean; errorMessage?: string }>;
+  restorePurchases: () => Promise<{ restored: boolean; errorMessage?: string }>;
+  manageSubscriptions: () => Promise<void>;
   cacheBytes: number;
   clearTempCache: () => Promise<void>;
   resetAllLocalData: () => Promise<void>;
@@ -274,20 +279,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 3400);
   }, []);
 
-  const refreshStorePrices = useCallback(async () => {
-    const prices = await fetchStoreKitPrices();
-    setStorePrices(prices);
+  const commitEntitlements = useCallback((next: EntitlementState) => {
+    entitlementsRef.current = next;
+    setEntitlements(next);
+    localDb.saveEntitlements(next);
   }, []);
+
+  const refreshCacheBytes = useCallback(async () => {
+    let total = localDb.estimateStorageBytes();
+    if (isNativeIos()) {
+      try {
+        const res = await OmniNativeEngine.getTempCacheSize();
+        total += res.totalBytes ?? 0;
+      } catch {
+        // Non-fatal
+      }
+    }
+    setCacheBytes(total);
+  }, []);
+
+  const refreshStorePrices = useCallback(async () => {
+    const prices = await fetchStoreKitPrices(settings.locale);
+    setStorePrices(prices);
+  }, [settings.locale]);
+
+  const runSilentEntitlementSync = useCallback(async () => {
+    const synced = await syncSilentEntitlements(entitlementsRef.current);
+    if (
+      synced.isPro !== entitlementsRef.current.isPro ||
+      synced.isLifetime !== entitlementsRef.current.isLifetime ||
+      synced.proExpiresAt !== entitlementsRef.current.proExpiresAt ||
+      synced.dailyProTrialsDate !== entitlementsRef.current.dailyProTrialsDate
+    ) {
+      commitEntitlements(synced);
+    }
+  }, [commitEntitlements]);
 
   useEffect(() => {
     void refreshStorePrices();
-    void syncSilentEntitlements(entitlementsRef.current).then((synced) => {
-      if (synced !== entitlementsRef.current) {
-        setEntitlements(synced);
-        localDb.saveEntitlements(synced);
-      }
-    });
-  }, [refreshStorePrices]);
+    void runSilentEntitlementSync();
+    void refreshCacheBytes();
+  }, [refreshStorePrices, runSilentEntitlementSync, refreshCacheBytes]);
 
   useEffect(() => {
     networkGuard.setOfflineLocked(settings.offlineOnlyMode);
@@ -313,29 +345,51 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   useEffect(() => {
     if (!isNativeIos()) return;
-    void OmniNativeEngine.cleanupTempWorkspace().catch(() => {});
-    const listenerPromise = CapApp.addListener('appStateChange', ({ isActive }) => {
+
+    const drainSharedInbox = () => {
+      void OmniNativeEngine.getSharedInboxFiles()
+        .then(async ({ files, skippedLargeCount }) => {
+          if (skippedLargeCount && skippedLargeCount > 0) {
+            showToast(interpolate(dict.queue.skippedLargeInbox, { count: skippedLargeCount }));
+          }
+          if (!files || files.length === 0) return;
+          const convertedFiles: File[] = files.map((f) => {
+            const bin = atob(f.base64Data);
+            const arr = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+            return new File([arr], f.name, { type: f.mime });
+          });
+          const inspected = await Promise.all(convertedFiles.map(buildSelectedItem));
+          setSelectedInputs((prev) => [...prev, ...inspected]);
+          setActiveTab('convert');
+        })
+        .catch(() => {});
+    };
+
+    // Cold start: sweep stale temp files AND immediately check Open-In shared inbox!
+    void OmniNativeEngine.cleanupTempWorkspace()
+      .then(() => refreshCacheBytes())
+      .catch(() => {});
+    drainSharedInbox();
+
+    const appListenerPromise = CapApp.addListener('appStateChange', ({ isActive }) => {
       if (isActive) {
-        void OmniNativeEngine.getSharedInboxFiles()
-          .then(async ({ files }) => {
-            if (!files || files.length === 0) return;
-            const convertedFiles: File[] = files.map((f) => {
-              const bin = atob(f.base64Data);
-              const arr = new Uint8Array(bin.length);
-              for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-              return new File([arr], f.name, { type: f.mime });
-            });
-            const inspected = await Promise.all(convertedFiles.map(buildSelectedItem));
-            setSelectedInputs((prev) => [...prev, ...inspected]);
-            setActiveTab('convert');
-          })
-          .catch(() => {});
+        drainSharedInbox();
+        void runSilentEntitlementSync();
+        void refreshCacheBytes();
       }
     });
+
+    const billingListenerPromise = OmniBilling.addListener('entitlementsUpdated', (snapshot) => {
+      const next = applyStoreKitSnapshot(entitlementsRef.current, snapshot);
+      commitEntitlements(next);
+    }).catch(() => null);
+
     return () => {
-      void listenerPromise.then((l) => l.remove());
+      void appListenerPromise.then((l) => l.remove());
+      void billingListenerPromise.then((l) => l?.remove());
     };
-  }, []);
+  }, [commitEntitlements, dict.queue.skippedLargeInbox, refreshCacheBytes, runSilentEntitlementSync, showToast]);
 
   const toggleOfflineOnlyMode = useCallback(() => {
     void triggerHapticImpact('medium');
@@ -418,7 +472,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const launchCustomPreset = useCallback((preset: ConversionPreset) => {
-    setPendingPresetLaunch(preset);
     setActiveTab('convert');
     setActiveWorkspace({
       toolId: 'universal',
@@ -451,8 +504,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const res = reserveProAccess(entitlementsRef.current, usesPro);
         reservation = res.reservation;
         if (res.nextState !== entitlementsRef.current) {
-          setEntitlements(res.nextState);
-          localDb.saveEntitlements(res.nextState);
+          commitEntitlements(res.nextState);
         }
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Pro required';
@@ -530,11 +582,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         let refunded = false;
 
         if (reservation.usedType === 'daily_trial') {
-          setEntitlements((prev) => {
-            const restored = refundProAccess(prev, reservation);
-            localDb.saveEntitlements(restored);
-            return restored;
-          });
+          const restored = refundProAccess(entitlementsRef.current, reservation);
+          commitEntitlements(restored);
           refunded = true;
         }
 
@@ -575,7 +624,116 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         abortMapRef.current.delete(job.id);
       }
     },
-    [appendHistory],
+    [appendHistory, commitEntitlements],
+  );
+
+  const executeMergedPdfJobInternal = useCallback(
+    async (
+      jobId: string,
+      sources: Array<{ file: File; formatId: string }>,
+      options: ConversionOptions,
+    ): Promise<boolean> => {
+      let resv: ProTrialReservation = { usedType: 'free_standard' };
+      try {
+        const r = reserveProAccess(entitlementsRef.current, true);
+        resv = r.reservation;
+        if (r.nextState !== entitlementsRef.current) {
+          commitEntitlements(r.nextState);
+        }
+      } catch {
+        setJobs((prev) =>
+          prev.map((j) =>
+            j.id === jobId
+              ? { ...j, status: 'failed', errorCode: 'PRO_REQUIRED', errorMessage: 'Pro required' }
+              : j,
+          ),
+        );
+        setPaywallOpen(true);
+        return false;
+      }
+
+      const hasAnyPdf = sources.some((s) => s.formatId === 'pdf');
+      const totalBytes = sources.reduce((sum, item) => sum + item.file.size, 0);
+      setJobs((prev) =>
+        prev.map((j) => (j.id === jobId ? { ...j, status: 'running', progress: 25 } : j)),
+      );
+
+      try {
+        const start = performance.now();
+        const res = await mergeMixedToPdfLocally(
+          sources.map((item) => ({ blob: item.file, formatId: item.formatId })),
+          options,
+        );
+        const fileName = buildOutputFileName(
+          `birlesik_${sources.length}_dosya`,
+          'pdf',
+          options.customOutputName,
+        );
+        setJobs((prev) =>
+          prev.map((j) =>
+            j.id === jobId
+              ? {
+                  ...j,
+                  status: 'completed',
+                  progress: 100,
+                  completedAt: Date.now(),
+                  output: {
+                    fileName,
+                    mime: res.mime,
+                    formatId: 'pdf',
+                    sizeBytes: res.blob.size,
+                    blob: res.blob,
+                  },
+                }
+              : j,
+          ),
+        );
+        appendHistory({
+          id: jobId,
+          timestamp: Date.now(),
+          sourceFileName: `${sources.length} dosya (${hasAnyPdf ? 'PDF' : 'Görsel'})`,
+          sourceFormat: hasAnyPdf ? 'pdf' : sources[0].formatId,
+          targetFormat: 'pdf',
+          sourceBytes: totalBytes,
+          outputBytes: res.blob.size,
+          tier: 2,
+          stepsChain: [hasAnyPdf ? 'pdf' : sources[0].formatId, 'pdf'],
+          status: 'completed',
+          durationMs: Math.round(performance.now() - start),
+          strippedExif: options.stripExif,
+        });
+        const nextEnt: EntitlementState = {
+          ...entitlementsRef.current,
+          completedLocalConversions: entitlementsRef.current.completedLocalConversions + 1,
+        };
+        commitEntitlements(nextEnt);
+        if (shouldTriggerNaturalReviewPrompt(nextEnt)) {
+          setReviewPromptVisible(true);
+        }
+        void triggerHapticNotification('success');
+        return true;
+      } catch (err) {
+        if (resv.usedType === 'daily_trial') {
+          const restored = refundProAccess(entitlementsRef.current, resv);
+          commitEntitlements(restored);
+        }
+        setJobs((prev) =>
+          prev.map((j) =>
+            j.id === jobId
+              ? {
+                  ...j,
+                  status: 'failed',
+                  errorMessage: err instanceof Error ? err.message : 'PDF birleştirme başarısız oldu',
+                  trialRefunded: resv.usedType === 'daily_trial',
+                }
+              : j,
+          ),
+        );
+        void triggerHapticNotification('error');
+        return true;
+      }
+    },
+    [appendHistory, commitEntitlements],
   );
 
   const enqueueAndRun = useCallback(
@@ -601,27 +759,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const allMergeableToPdf = selectedInputs.every((i) =>
         MERGEABLE_PDF_IMAGE_FORMATS.has(i.inspection.detectedFormatId),
       );
-      const hasAnyPdf = selectedInputs.some((i) => i.inspection.detectedFormatId === 'pdf');
 
       if (targetFormat === 'pdf' && options.mergeIntoSinglePdf && allMergeableToPdf && selectedInputs.length > 1) {
-        // All PDF generation & merges (PDF Merge + Images->PDF) use 1 daily free Pro trial (unlimited for Pro)
-        let resv: ProTrialReservation = { usedType: 'free_standard' };
-        try {
-          const r = reserveProAccess(entitlementsRef.current, true);
-          resv = r.reservation;
-          if (r.nextState !== entitlementsRef.current) {
-            setEntitlements(r.nextState);
-            localDb.saveEntitlements(r.nextState);
-          }
-        } catch {
-          setPaywallOpen(true);
-          return false;
-        }
-
         const snapshot = [...selectedInputs];
         const jobId = makeId('job');
         const first = snapshot[0];
         const totalBytes = snapshot.reduce((sum, item) => sum + item.file.size, 0);
+        const mergedSources = snapshot.map((item) => ({
+          file: item.file,
+          formatId: item.inspection.detectedFormatId,
+        }));
         const plan = conversionGraph.planConversion(first.inspection.detectedFormatId, 'pdf', {
           offlineOnly: settings.offlineOnlyMode,
           inspection: first.inspection,
@@ -651,110 +798,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           id: jobId,
           createdAt: Date.now(),
           file: new File([first.file], `${snapshot.length}_dosya`, { type: first.file.type }),
+          mergedSources,
           inspection: first.inspection,
           targetFormat: 'pdf',
           plan,
           options,
           allowCloudOverride: false,
-          status: 'running',
-          progress: 25,
+          status: 'queued',
+          progress: 0,
           stageLabel: `${snapshot.length} → PDF`,
         };
-        // Preserve combined original size for accurate before/after display
         Object.defineProperty(mergedJob.file, 'size', { value: totalBytes });
+
+        // Pre-check trial access before clearing selection & switching tabs
+        try {
+          const probe = reserveProAccess(entitlementsRef.current, true);
+          if (probe.reservation.usedType === 'daily_trial') {
+            // Undo probe — executeMergedPdfJobInternal reserves atomically
+          }
+        } catch {
+          setPaywallOpen(true);
+          return false;
+        }
 
         setJobs((prev) => [mergedJob, ...prev]);
         snapshot.forEach(revokeThumb);
         setSelectedInputs([]);
         setActiveTab('queue');
 
-        try {
-          const start = performance.now();
-          const res = await mergeMixedToPdfLocally(
-            snapshot.map((item) => ({
-              blob: item.file,
-              formatId: item.inspection.detectedFormatId,
-            })),
-            options,
-          );
-          const fileName = buildOutputFileName(
-            `birlesik_${snapshot.length}_dosya`,
-            'pdf',
-            options.customOutputName,
-          );
-          setJobs((prev) =>
-            prev.map((j) =>
-              j.id === jobId
-                ? {
-                    ...j,
-                    status: 'completed',
-                    progress: 100,
-                    completedAt: Date.now(),
-                    output: {
-                      fileName,
-                      mime: res.mime,
-                      formatId: 'pdf',
-                      sizeBytes: res.blob.size,
-                      blob: res.blob,
-                    },
-                  }
-                : j,
-            ),
-          );
-          appendHistory({
-            id: jobId,
-            timestamp: Date.now(),
-            sourceFileName: `${snapshot.length} dosya (${hasAnyPdf ? 'PDF' : 'Görsel'})`,
-            sourceFormat: hasAnyPdf ? 'pdf' : first.inspection.detectedFormatId,
-            targetFormat: 'pdf',
-            sourceBytes: totalBytes,
-            outputBytes: res.blob.size,
-            tier: 2,
-            stepsChain: [hasAnyPdf ? 'pdf' : first.inspection.detectedFormatId, 'pdf'],
-            status: 'completed',
-            durationMs: Math.round(performance.now() - start),
-            strippedExif: options.stripExif,
-          });
-          setEntitlements((prev) => {
-            const next: EntitlementState = {
-              ...prev,
-              completedLocalConversions: prev.completedLocalConversions + 1,
-            };
-            localDb.saveEntitlements(next);
-            if (shouldTriggerNaturalReviewPrompt(next)) {
-              setReviewPromptVisible(true);
-            }
-            return next;
-          });
-          void triggerHapticNotification('success');
-          return true;
-        } catch (err) {
-          if (resv.usedType === 'daily_trial') {
-            setEntitlements((prev) => {
-              const restored = refundProAccess(prev, resv);
-              localDb.saveEntitlements(restored);
-              return restored;
-            });
-          }
-          setJobs((prev) =>
-            prev.map((j) =>
-              j.id === jobId
-                ? {
-                    ...j,
-                    status: 'failed',
-                    errorMessage: err instanceof Error ? err.message : 'PDF birleştirme başarısız oldu',
-                    trialRefunded: resv.usedType === 'daily_trial',
-                  }
-                : j,
-            ),
-          );
-          void triggerHapticNotification('error');
-          return true;
-        }
+        return executeMergedPdfJobInternal(jobId, mergedSources, options);
       }
 
       const snapshot = [...selectedInputs];
       const newJobs: ConversionJob[] = [];
+      let skippedCount = 0;
       for (const item of snapshot) {
         const plan = conversionGraph.planConversion(
           item.inspection.detectedFormatId,
@@ -765,7 +842,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             hasPassword: Boolean(options.password?.trim()),
           },
         );
-        if (!plan) continue;
+        if (!plan) {
+          skippedCount += 1;
+          continue;
+        }
         newJobs.push({
           id: makeId('job'),
           createdAt: Date.now(),
@@ -786,6 +866,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return false;
       }
 
+      if (skippedCount > 0) {
+        showToast(interpolate(dict.queue.skippedIncompatible, { count: skippedCount }));
+      }
+
       const batchSize = newJobs.length;
       setJobs((prev) => [...newJobs, ...prev]);
       snapshot.forEach(revokeThumb);
@@ -800,10 +884,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return true;
     },
     [
-      appendHistory,
       dict.queue.batchLimitReached,
+      dict.queue.skippedIncompatible,
       dict.targetPicker.noResults,
       executeJobInternal,
+      executeMergedPdfJobInternal,
       selectedInputs,
       settings.offlineOnlyMode,
       showToast,
@@ -835,9 +920,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         trialRefunded: false,
       };
       setJobs((prev) => prev.map((j) => (j.id === jobId ? resetJob : j)));
-      void executeJobInternal(resetJob, 1);
+      if (target.mergedSources && target.mergedSources.length > 1) {
+        void executeMergedPdfJobInternal(jobId, target.mergedSources, target.options);
+      } else {
+        void executeJobInternal(resetJob, 1);
+      }
     },
-    [executeJobInternal, jobs],
+    [executeJobInternal, executeMergedPdfJobInternal, jobs],
   );
 
   const renameJobOutput = useCallback(
@@ -947,80 +1036,119 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const buyProduct = useCallback(
-    async (productId: string): Promise<{ purchased: boolean; errorMessage?: string }> => {
+    async (
+      productId: string,
+    ): Promise<{ purchased: boolean; cancelled?: boolean; pending?: boolean; errorMessage?: string }> => {
       try {
         const res = await purchaseIapProduct(entitlementsRef.current, productId);
         if (res.purchased) {
-          setEntitlements(res.nextState);
-          localDb.saveEntitlements(res.nextState);
+          commitEntitlements(res.nextState);
           showToast(dict.paywall.purchaseSuccess);
           void triggerHapticNotification('success');
+        } else if (res.pending) {
+          showToast(dict.paywall.purchasePending);
         }
-        return { purchased: res.purchased };
+        return {
+          purchased: res.purchased,
+          cancelled: res.cancelled,
+          pending: res.pending,
+        };
       } catch (err) {
         const errorMessage = err instanceof Error ? err.message : dict.paywall.purchaseFailed;
         showToast(errorMessage);
         return { purchased: false, errorMessage };
       }
     },
-    [dict.paywall.purchaseFailed, dict.paywall.purchaseSuccess, showToast],
+    [commitEntitlements, dict.paywall.purchaseFailed, dict.paywall.purchasePending, dict.paywall.purchaseSuccess, showToast],
   );
 
-  const restorePurchases = useCallback(async () => {
-    const next = await restoreStorePurchases(entitlementsRef.current);
-    setEntitlements(next);
-    localDb.saveEntitlements(next);
-    showToast(dict.settings.restoreSuccess);
-  }, [dict.settings.restoreSuccess, showToast]);
+  const restorePurchases = useCallback(async (): Promise<{ restored: boolean; errorMessage?: string }> => {
+    try {
+      const res = await restoreStorePurchases(entitlementsRef.current);
+      commitEntitlements(res.nextState);
+      if (res.restoredAny) {
+        showToast(dict.settings.restoreSuccess);
+        void triggerHapticNotification('success');
+      } else {
+        showToast(dict.settings.restoreEmpty);
+      }
+      return { restored: res.restoredAny };
+    } catch (err) {
+      const errorMessage = err instanceof Error ? err.message : dict.paywall.purchaseFailed;
+      showToast(errorMessage);
+      return { restored: false, errorMessage };
+    }
+  }, [commitEntitlements, dict.paywall.purchaseFailed, dict.settings.restoreEmpty, dict.settings.restoreSuccess, showToast]);
+
+  const manageSubscriptions = useCallback(async () => {
+    if (!isNativeIos()) {
+      setPaywallOpen(true);
+      return;
+    }
+    try {
+      await OmniBilling.showManageSubscriptions();
+      await runSilentEntitlementSync();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : dict.paywall.purchaseFailed);
+    }
+  }, [dict.paywall.purchaseFailed, runSilentEntitlementSync, showToast]);
 
   const clearTempCache = useCallback(async () => {
     if (isNativeIos()) {
       await OmniNativeEngine.cleanupTempWorkspace().catch(() => {});
     }
     setJobs((prev) => prev.filter((j) => j.status === 'running' || j.status === 'queued'));
-    setCacheBytes(localDb.estimateStorageBytes());
+    await refreshCacheBytes();
     showToast(dict.settings.cacheCleared);
-  }, [dict.settings.cacheCleared, showToast]);
+  }, [dict.settings.cacheCleared, refreshCacheBytes, showToast]);
 
   const resetAllLocalData = useCallback(async () => {
     if (isNativeIos()) {
       await OmniNativeEngine.cleanupTempWorkspace().catch(() => {});
     }
+    // NEVER wipe a paying customer's Pro / Lifetime entitlement when clearing local history & presets!
+    const preservedEntitlements = entitlementsRef.current;
     localDb.wipeAllLocalData();
+    localDb.saveEntitlements(preservedEntitlements);
     setHistory([]);
     setCustomPresets([]);
     setJobs([]);
     clearSelectedInputs();
-    setEntitlements(createInitialEntitlementState());
-    setCacheBytes(0);
+    await runSilentEntitlementSync();
+    await refreshCacheBytes();
     showToast(dict.settings.cacheCleared);
-  }, [clearSelectedInputs, dict.settings.cacheCleared, showToast]);
+  }, [clearSelectedInputs, dict.settings.cacheCleared, refreshCacheBytes, runSilentEntitlementSync, showToast]);
 
   const dismissReviewPrompt = useCallback((rateNow: boolean) => {
     setReviewPromptVisible(false);
-    setEntitlements((prev) => {
-      const next = { ...prev, reviewPromptDismissed: true };
-      localDb.saveEntitlements(next);
-      return next;
-    });
+    const next = { ...entitlementsRef.current, reviewPromptDismissed: true };
+    commitEntitlements(next);
     if (rateNow && isNativeIos()) {
       void OmniBilling.requestAppStoreReview().catch(() => {});
     }
-  }, []);
+  }, [commitEntitlements]);
 
-  const consumePdfExportProAccess = useCallback((): boolean => {
+  const consumePdfExportProAccess = useCallback((): ProTrialReservation | null => {
     try {
       const res = reserveProAccess(entitlementsRef.current, true);
       if (res.nextState !== entitlementsRef.current) {
-        setEntitlements(res.nextState);
-        localDb.saveEntitlements(res.nextState);
+        commitEntitlements(res.nextState);
       }
-      return true;
+      return res.reservation;
     } catch {
       setPaywallOpen(true);
-      return false;
+      return null;
     }
-  }, []);
+  }, [commitEntitlements]);
+
+  const refundPdfExportProAccess = useCallback(
+    (reservation: ProTrialReservation) => {
+      if (reservation.usedType !== 'daily_trial') return;
+      const restored = refundProAccess(entitlementsRef.current, reservation);
+      commitEntitlements(restored);
+    },
+    [commitEntitlements],
+  );
 
   const recordEditedPdfResult = useCallback(
     (sourceFile: File, editedBlob: Blob, editCount: number, customOutputName?: string) => {
@@ -1119,6 +1247,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     openPdfEditor,
     closePdfEditor,
     consumePdfExportProAccess,
+    refundPdfExportProAccess,
     recordEditedPdfResult,
     hasFullscreenOverlay: overlayCount > 0 || activeWorkspace !== null || pdfEditorOpen,
     registerOverlay,
@@ -1162,6 +1291,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     refreshStorePrices,
     buyProduct,
     restorePurchases,
+    manageSubscriptions,
     cacheBytes,
     clearTempCache,
     resetAllLocalData,
