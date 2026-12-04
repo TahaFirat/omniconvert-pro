@@ -75,7 +75,19 @@ export const localDb = {
   },
 
   loadEntitlements(): EntitlementState {
-    return safeReadJson<EntitlementState>(KEYS.ENTITLEMENTS, createInitialEntitlementState());
+    const base = createInitialEntitlementState();
+    const raw = safeReadJson<Partial<EntitlementState>>(KEYS.ENTITLEMENTS, base);
+    return {
+      ...base,
+      ...raw,
+      isPro: Boolean(raw.isPro || raw.isLifetime),
+      isLifetime: Boolean(raw.isLifetime),
+      hasLegacySubscription: Boolean(raw.hasLegacySubscription),
+      tokenBalance: typeof raw.tokenBalance === 'number' && Number.isFinite(raw.tokenBalance) ? Math.max(0, Math.floor(raw.tokenBalance)) : 0,
+      freeQuotaUsed: typeof raw.freeQuotaUsed === 'number' && Number.isFinite(raw.freeQuotaUsed) ? Math.max(0, Math.floor(raw.freeQuotaUsed)) : 0,
+      completedLocalConversions: typeof raw.completedLocalConversions === 'number' ? Math.max(0, Math.floor(raw.completedLocalConversions)) : 0,
+      reviewPromptDismissed: Boolean(raw.reviewPromptDismissed),
+    };
   },
 
   saveEntitlements(entitlements: EntitlementState): void {

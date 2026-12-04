@@ -35,7 +35,16 @@ export const QueueScreen: React.FC = () => {
     renameJobOutput,
     clearCompletedJobs,
     bundleCompletedAsZip,
+    unlockJobExport,
   } = useApp();
+
+  const handleShareJob = async (jobId: string, blob: Blob, fileName: string) => {
+    const unlocked = await unlockJobExport(jobId, () => {
+      void handleShareJob(jobId, blob, fileName);
+    });
+    if (!unlocked) return;
+    void shareOrDownloadOutput(blob, fileName).catch(() => {});
+  };
 
   const [previewState, setPreviewState] = useState<{
     jobId: string;
@@ -195,10 +204,11 @@ export const QueueScreen: React.FC = () => {
                     </button>
                     <button
                       type="button"
+                      data-testid="queue-share-btn"
                       className="btn btn-primary"
                       style={{ flex: 1 }}
                       onClick={() =>
-                        void shareOrDownloadOutput(job.output!.blob!, job.output!.fileName).catch(() => {})
+                        void handleShareJob(job.id, job.output!.blob!, job.output!.fileName)
                       }
                     >
                       <Share2 size={17} />
@@ -228,6 +238,11 @@ export const QueueScreen: React.FC = () => {
         output={previewState?.output ?? null}
         originalSizeBytes={previewState?.originalBytes}
         originalBlob={previewState?.originalBlob}
+        onRequestExportUnlock={
+          previewState
+            ? (afterPurchase) => unlockJobExport(previewState.jobId, afterPurchase)
+            : undefined
+        }
         onRename={
           previewState
             ? (newName) => {

@@ -2,7 +2,7 @@ export const APP_CONFIG = {
   appName: 'OmniConvert',
   bundleId: 'com.omniconvert.app',
   appGroupId: 'group.com.omniconvert.app',
-  version: '1.4.0',
+  version: '1.5.0',
   cloudApiBaseUrl: import.meta.env.VITE_CLOUD_API_URL || '',
   cloudWorkerEnabled: Boolean(import.meta.env.VITE_CLOUD_API_URL),
   privacyPolicyUrl: 'https://tahafirat.github.io/omniconvert-pro/privacy.html',
@@ -30,16 +30,21 @@ export const SECURITY_GUARDS = {
 } as const;
 
 export const MONETIZATION_CONFIG = {
-  FREE_DAILY_PRO_TRIALS: 1,
-  FREE_BATCH_LIMIT: 2,
+  FREE_EXPORT_LIMIT: 1,
+  TOKENS_PER_EXPORT: 1,
+  FREE_BATCH_LIMIT: 50,
   PRO_BATCH_LIMIT: 150,
-  FREE_CUSTOM_PRESETS_LIMIT: 2,
+  FREE_CUSTOM_PRESETS_LIMIT: 10,
   REVIEW_PROMPT_AFTER_LOCAL_SUCCESSES: 3,
   PRODUCTS: {
-    PRO_MONTHLY: 'com.omniconvert.pro.monthly',
-    PRO_YEARLY: 'com.omniconvert.pro.yearly',
+    TOKENS_15: 'com.omniconvert.tokens.15',
+    TOKENS_50: 'com.omniconvert.tokens.50',
     PRO_LIFETIME: 'com.omniconvert.pro.lifetime',
   },
+  TOKEN_GRANTS: {
+    'com.omniconvert.tokens.15': 15,
+    'com.omniconvert.tokens.50': 50,
+  } as Record<string, number>,
 } as const;
 
 export interface OpenSourceNotice {

@@ -17,7 +17,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useApp, type SelectedInputItem } from '../../application/AppContext';
-import { getRemainingDailyProTrials, isProFeatureJob } from '../../application/billingService';
+import { getTotalAvailableExports, hasActiveProAccess } from '../../application/billingService';
 import { APP_CONFIG } from '../../core/constants';
 import { interpolate } from '../../core/i18n';
 import {
@@ -275,10 +275,8 @@ export const ToolWorkspaceSheet: React.FC<ToolWorkspaceSheetProps> = ({
     (effectiveTarget === 'txt' &&
       (primary?.inspection.detectedFormatId === 'pdf' || primary?.file.type.startsWith('image/')));
 
-  const activeUsesPro = activePlan
-    ? isProFeatureJob(activePlan, options, selectedInputs.length)
-    : isMergeTool || toolId === 'images-to-pdf' || effectiveTarget === 'pdf';
-  const remainingTrials = getRemainingDailyProTrials(entitlements);
+  const isUnlimited = hasActiveProAccess(entitlements);
+  const remainingCredits = getTotalAvailableExports(entitlements);
 
   const ctaLabel = (() => {
     if (activePlan?.blockedByOfflineLock && !allowTempCloud) {
@@ -700,7 +698,6 @@ export const ToolWorkspaceSheet: React.FC<ToolWorkspaceSheetProps> = ({
                     {recommended.map(({ format, plan }) => {
                       const selected = format.id === effectiveTarget;
                       const locked = plan.blockedByOfflineLock && !allowTempCloud;
-                      const needsPro = isProFeatureJob(plan, options, selectedInputs.length);
                       return (
                         <button
                           key={format.id}
@@ -733,10 +730,10 @@ export const ToolWorkspaceSheet: React.FC<ToolWorkspaceSheetProps> = ({
                             style={{
                               fontSize: '0.72rem',
                               fontWeight: 600,
-                              color: needsPro && !entitlements.isPro ? 'var(--accent)' : 'var(--green-text)',
+                              color: plan.requiresCloud ? 'var(--accent)' : 'var(--green-text)',
                             }}
                           >
-                            {needsPro && !entitlements.isPro ? dict.badges.proTag : dict.badges.localShort}
+                            {plan.requiresCloud ? dict.badges.cloudShort : dict.badges.localShort}
                           </span>
                         </button>
                       );
@@ -754,7 +751,6 @@ export const ToolWorkspaceSheet: React.FC<ToolWorkspaceSheetProps> = ({
                     {otherFormats.map(({ format, plan }) => {
                       const selected = format.id === effectiveTarget;
                       const locked = plan.blockedByOfflineLock && !allowTempCloud;
-                      const needsPro = isProFeatureJob(plan, options, selectedInputs.length);
                       return (
                         <button
                           key={format.id}
@@ -786,10 +782,10 @@ export const ToolWorkspaceSheet: React.FC<ToolWorkspaceSheetProps> = ({
                           <span
                             style={{
                               fontSize: '0.7rem',
-                              color: needsPro && !entitlements.isPro ? 'var(--accent)' : 'var(--text-muted)',
+                              color: plan.requiresCloud ? 'var(--accent)' : 'var(--text-muted)',
                             }}
                           >
-                            {needsPro && !entitlements.isPro ? dict.badges.proTag : dict.badges.localShort}
+                            {plan.requiresCloud ? dict.badges.cloudShort : dict.badges.localShort}
                           </span>
                         </button>
                       );
@@ -1174,10 +1170,10 @@ export const ToolWorkspaceSheet: React.FC<ToolWorkspaceSheetProps> = ({
       {/* 3. Sticky Pinned Bottom Action Bar — NEVER Overlaps, ALWAYS Clickable! */}
       <footer className="fullscreen-footer">
         <div className="fullscreen-footer-inner">
-          {activeUsesPro && !entitlements.isPro && selectedInputs.length > 0 && (
-            <div style={{ fontSize: '0.78rem', color: remainingTrials > 0 ? 'var(--text-muted)' : 'var(--accent)', fontWeight: remainingTrials > 0 ? 500 : 600, textAlign: 'center' }}>
-              {remainingTrials > 0
-                ? interpolate(dict.targetPicker.proTrialHint, { count: remainingTrials })
+          {!isUnlimited && selectedInputs.length > 0 && (
+            <div style={{ fontSize: '0.76rem', color: remainingCredits > 0 ? 'var(--text-muted)' : 'var(--accent)', fontWeight: remainingCredits > 0 ? 500 : 600, textAlign: 'center', lineHeight: 1.35 }}>
+              {remainingCredits > 0
+                ? interpolate(dict.targetPicker.proTrialHint, { count: remainingCredits })
                 : dict.targetPicker.proTrialExhausted}
             </div>
           )}

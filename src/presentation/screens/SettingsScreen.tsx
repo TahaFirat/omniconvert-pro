@@ -2,7 +2,11 @@ import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronRight, X } from 'lucide-react';
 import { useApp } from '../../application/AppContext';
-import { getRemainingDailyProTrials } from '../../application/billingService';
+import {
+  getRemainingFreeExports,
+  getTokenBalance,
+  hasActiveProAccess,
+} from '../../application/billingService';
 import { APP_CONFIG, MONETIZATION_CONFIG, OPEN_SOURCE_NOTICES } from '../../core/constants';
 import { SUPPORTED_LOCALES } from '../../core/i18n';
 import type { ThemeMode } from '../../infrastructure/storage/localDb';
@@ -29,10 +33,12 @@ export const SettingsScreen: React.FC = () => {
   const [licensesOpen, setLicensesOpen] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
 
-  const remainingTrials = getRemainingDailyProTrials(entitlements);
+  const isUnlimited = hasActiveProAccess(entitlements);
+  const remainingFree = getRemainingFreeExports(entitlements);
+  const tokenBalance = getTokenBalance(entitlements);
   const planLabel = entitlements.isLifetime
     ? dict.settings.proStatusLifetime
-    : entitlements.isPro
+    : isUnlimited
       ? dict.settings.proStatusActive
       : dict.settings.proStatusFree;
 
@@ -87,7 +93,7 @@ export const SettingsScreen: React.FC = () => {
             <span style={{ fontWeight: 500, fontSize: '0.94rem' }}>{dict.settings.planStatus}</span>
             <span
               style={{
-                color: entitlements.isPro ? 'var(--green-text)' : 'var(--text-muted)',
+                color: isUnlimited ? 'var(--green-text)' : 'var(--text-muted)',
                 fontSize: '0.92rem',
                 fontWeight: 600,
               }}
@@ -96,16 +102,28 @@ export const SettingsScreen: React.FC = () => {
             </span>
           </div>
 
-          {!entitlements.isPro && (
-            <div className="ios-row">
-              <span style={{ fontWeight: 500, fontSize: '0.94rem' }}>{dict.settings.dailyTrials}</span>
-              <span style={{ color: 'var(--text-muted)', fontSize: '0.92rem', fontWeight: 500 }}>
-                {remainingTrials} / {MONETIZATION_CONFIG.FREE_DAILY_PRO_TRIALS}
-              </span>
-            </div>
+          {!isUnlimited && (
+            <>
+              <div className="ios-row">
+                <span style={{ fontWeight: 500, fontSize: '0.94rem' }}>{dict.settings.tokenBalanceLabel}</span>
+                <span
+                  data-testid="settings-token-balance"
+                  className="tabular"
+                  style={{ color: tokenBalance > 0 ? 'var(--accent)' : 'var(--text-muted)', fontSize: '0.92rem', fontWeight: 700 }}
+                >
+                  {tokenBalance}
+                </span>
+              </div>
+              <div className="ios-row">
+                <span style={{ fontWeight: 500, fontSize: '0.94rem' }}>{dict.settings.dailyTrials}</span>
+                <span className="tabular" style={{ color: 'var(--text-muted)', fontSize: '0.92rem', fontWeight: 500 }}>
+                  {remainingFree} / {MONETIZATION_CONFIG.FREE_EXPORT_LIMIT}
+                </span>
+              </div>
+            </>
           )}
 
-          {entitlements.isPro && !entitlements.isLifetime && (
+          {entitlements.hasLegacySubscription && !entitlements.isLifetime && (
             <button
               type="button"
               className="ios-row ios-row-interactive"
@@ -127,7 +145,7 @@ export const SettingsScreen: React.FC = () => {
               onClick={() => setPaywallOpen(true)}
             >
               <span style={{ fontWeight: 500, fontSize: '0.94rem', color: 'var(--accent)' }}>
-                {entitlements.isPro ? dict.settings.upgradeLifetime : dict.settings.managePlan}
+                {isUnlimited ? dict.settings.upgradeLifetime : dict.settings.managePlan}
               </span>
               <ChevronRight size={17} color="var(--text-muted)" />
             </button>

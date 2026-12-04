@@ -2,7 +2,8 @@ import { MONETIZATION_CONFIG } from '../../core/constants';
 
 export interface ProPlanProduct {
   productId: string;
-  kind: 'monthly' | 'yearly' | 'lifetime';
+  kind: 'tokens_15' | 'tokens_50' | 'lifetime';
+  tokenGrant?: number;
   fallbackPriceDisplay: string;
   badgeText?: string;
 }
@@ -14,9 +15,12 @@ export interface StoreProductPriceMap {
 export interface EntitlementState {
   isPro: boolean;
   isLifetime: boolean;
+  hasLegacySubscription?: boolean;
   proExpiresAt?: number;
-  dailyProTrialsUsed: number;
-  dailyProTrialsDate: string; // YYYY-MM-DD
+  /** Never-expiring consumable token balance (persisted in native iOS Keychain). */
+  tokenBalance: number;
+  /** Number of lifetime free export/save rights consumed (max MONETIZATION_CONFIG.FREE_EXPORT_LIMIT = 1). */
+  freeQuotaUsed: number;
   completedLocalConversions: number;
   reviewPromptDismissed: boolean;
   lastRestoredAt?: number;
@@ -24,33 +28,31 @@ export interface EntitlementState {
 
 export const PRO_PLAN_PRODUCTS: readonly ProPlanProduct[] = [
   {
-    productId: MONETIZATION_CONFIG.PRODUCTS.PRO_YEARLY,
-    kind: 'yearly',
-    fallbackPriceDisplay: '$17.99',
-    badgeText: '%50',
+    productId: MONETIZATION_CONFIG.PRODUCTS.TOKENS_15,
+    kind: 'tokens_15',
+    tokenGrant: 15,
+    fallbackPriceDisplay: '$0.99',
+  },
+  {
+    productId: MONETIZATION_CONFIG.PRODUCTS.TOKENS_50,
+    kind: 'tokens_50',
+    tokenGrant: 50,
+    fallbackPriceDisplay: '$1.99',
   },
   {
     productId: MONETIZATION_CONFIG.PRODUCTS.PRO_LIFETIME,
     kind: 'lifetime',
-    fallbackPriceDisplay: '$29.99',
-  },
-  {
-    productId: MONETIZATION_CONFIG.PRODUCTS.PRO_MONTHLY,
-    kind: 'monthly',
-    fallbackPriceDisplay: '$2.99',
+    fallbackPriceDisplay: '$4.99',
   },
 ];
-
-export function getTodayIsoDate(): string {
-  return new Date().toISOString().slice(0, 10);
-}
 
 export function createInitialEntitlementState(): EntitlementState {
   return {
     isPro: false,
     isLifetime: false,
-    dailyProTrialsUsed: 0,
-    dailyProTrialsDate: getTodayIsoDate(),
+    hasLegacySubscription: false,
+    tokenBalance: 0,
+    freeQuotaUsed: 0,
     completedLocalConversions: 0,
     reviewPromptDismissed: false,
   };

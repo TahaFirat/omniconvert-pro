@@ -50,6 +50,7 @@ interface FilePreviewModalProps {
   target?: PreviewTarget | null;
   originalSizeBytes?: number;
   originalBlob?: Blob;
+  onRequestExportUnlock?: (afterPurchase?: () => void) => Promise<boolean>;
   onRename?: (newFullName: string) => void;
   onClose: () => void;
 }
@@ -69,6 +70,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   target,
   originalSizeBytes,
   originalBlob,
+  onRequestExportUnlock,
   onRename,
   onClose,
 }) => {
@@ -293,7 +295,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
 
   const effectiveImgUrl = nativeImgDataUrl ?? objectUrl;
 
-  const handleShareOrSave = async () => {
+  const runShareOrSave = async () => {
     if (!item.blob || shareBusy) return;
     setShareBusy(true);
     try {
@@ -305,7 +307,29 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
     }
   };
 
-  const handleCopyText = async () => {
+  const handleShareOrSave = async () => {
+    if (!item.blob || shareBusy) return;
+    if (onRequestExportUnlock) {
+      const ok = await onRequestExportUnlock(() => {
+        void handleShareOrSave();
+      });
+      if (!ok) return;
+    }
+    await runShareOrSave();
+  };
+
+  const handleQuickLook = async () => {
+    if (!item.blob) return;
+    if (onRequestExportUnlock) {
+      const ok = await onRequestExportUnlock(() => {
+        void handleQuickLook();
+      });
+      if (!ok) return;
+    }
+    await openNativeQuickLook(item.blob, item.fileName);
+  };
+
+  const runCopyText = async () => {
     if (!resolvedText) return;
     try {
       await navigator.clipboard.writeText(resolvedText);
@@ -315,6 +339,17 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
     } catch {
       showToast(dict.preview.copied);
     }
+  };
+
+  const handleCopyText = async () => {
+    if (!resolvedText) return;
+    if (onRequestExportUnlock) {
+      const ok = await onRequestExportUnlock(() => {
+        void handleCopyText();
+      });
+      if (!ok) return;
+    }
+    await runCopyText();
   };
 
   const modalContent = (
@@ -784,7 +819,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               type="button"
               className="btn btn-secondary"
               style={{ width: '100%' }}
-              onClick={() => void openNativeQuickLook(item.blob!, item.fileName)}
+              onClick={() => void handleQuickLook()}
             >
               <Maximize2 size={18} />
               <span>{dict.preview.quickLook}</span>
@@ -795,6 +830,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
             <div className="grid-2">
               <button
                 type="button"
+                data-testid="preview-share-btn"
                 className="btn btn-primary"
                 disabled={shareBusy}
                 onClick={() => void handleShareOrSave()}
@@ -804,6 +840,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               </button>
               <button
                 type="button"
+                data-testid="preview-save-btn"
                 className="btn btn-secondary"
                 disabled={shareBusy}
                 onClick={() => void handleShareOrSave()}

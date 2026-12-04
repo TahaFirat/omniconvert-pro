@@ -637,8 +637,10 @@ export const PdfEditorScreen: React.FC<PdfEditorScreenProps> = ({ initialFile, o
 
     if (finalOps.length === 0) return;
 
-    // Export / Save Gate: free users can open & edit freely on canvas, then use their 1 daily free Pro trial or upgrade to Pro on Save!
-    const reservation = consumePdfExportProAccess();
+    // Export / Save Gate: free users can open & edit freely on canvas, then use their 1 free export right, 1 token, or Unlimited on Save!
+    const reservation = await consumePdfExportProAccess(() => {
+      void handleSavePdf();
+    });
     if (!reservation) {
       return;
     }
@@ -652,7 +654,7 @@ export const PdfEditorScreen: React.FC<PdfEditorScreenProps> = ({ initialFile, o
       showToast(interpolate(copy.savedToast, { count: result.editCount }));
       onClose();
     } catch (err) {
-      refundPdfExportProAccess(reservation);
+      await refundPdfExportProAccess(reservation);
       showToast(err instanceof Error ? err.message : 'PDF kaydedilemedi');
     } finally {
       setSaving(false);

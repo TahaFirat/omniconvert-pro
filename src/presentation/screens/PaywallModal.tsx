@@ -1,13 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Sparkles, X } from 'lucide-react';
+import { Check, Coins, Crown, ShieldCheck, X } from 'lucide-react';
 import { useApp } from '../../application/AppContext';
+import { getRemainingFreeExports, getTokenBalance } from '../../application/billingService';
 import { APP_CONFIG, MONETIZATION_CONFIG } from '../../core/constants';
+import { interpolate } from '../../core/i18n';
 import { PRO_PLAN_PRODUCTS } from '../../domain/entities/billing';
 
 export const PaywallModal: React.FC = () => {
   const {
     dict,
+    entitlements,
     paywallOpen,
     setPaywallOpen,
     buyProduct,
@@ -16,7 +19,7 @@ export const PaywallModal: React.FC = () => {
     refreshStorePrices,
   } = useApp();
 
-  const [selectedId, setSelectedId] = useState<string>(MONETIZATION_CONFIG.PRODUCTS.PRO_YEARLY);
+  const [selectedId, setSelectedId] = useState<string>(MONETIZATION_CONFIG.PRODUCTS.TOKENS_50);
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [infoText, setInfoText] = useState<string | null>(null);
@@ -31,6 +34,9 @@ export const PaywallModal: React.FC = () => {
   }, [paywallOpen, refreshStorePrices]);
 
   if (!paywallOpen) return null;
+
+  const tokenBalance = getTokenBalance(entitlements);
+  const remainingFree = getRemainingFreeExports(entitlements);
 
   const features = [
     dict.paywall.featureBatch,
@@ -90,10 +96,10 @@ export const PaywallModal: React.FC = () => {
           <div className="sheet-grabber" />
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
             <div style={{ minWidth: 0 }}>
-              <h2 style={{ margin: 0, fontSize: '1.22rem', fontWeight: 700, letterSpacing: '-0.02em', color: 'var(--text-primary)' }}>
+              <h2 style={{ margin: 0, fontSize: '1.2rem', fontWeight: 700, letterSpacing: '-0.02em', color: 'var(--text-primary)' }}>
                 {dict.paywall.title}
               </h2>
-              <p style={{ margin: '4px 0 0 0', fontSize: '0.84rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
+              <p style={{ margin: '4px 0 0 0', fontSize: '0.82rem', color: 'var(--text-muted)', lineHeight: 1.38 }}>
                 {dict.paywall.subtitle}
               </p>
             </div>
@@ -109,7 +115,7 @@ export const PaywallModal: React.FC = () => {
         </div>
 
         <div className="modal-sheet-body">
-          {/* Clean Launch Campaign Banner (100% App Store Guideline 3.1.2 compliant, matches live StoreKit prices) */}
+          {/* No-Subscription Permanent Keychain Trust Banner */}
           <div
             data-testid="paywall-campaign-banner"
             style={{
@@ -117,47 +123,72 @@ export const PaywallModal: React.FC = () => {
               alignItems: 'center',
               justifyContent: 'center',
               gap: 6,
-              padding: '7px 12px',
+              padding: '7px 10px',
               borderRadius: 'var(--radius-sm)',
-              background: 'var(--accent-soft)',
-              color: 'var(--accent)',
-              fontSize: '0.78rem',
+              background: 'var(--green-soft)',
+              color: 'var(--green-text)',
+              fontSize: '0.75rem',
               fontWeight: 700,
               textAlign: 'center',
+              lineHeight: 1.35,
             }}
           >
-            <Sparkles size={14} strokeWidth={2.3} style={{ flexShrink: 0 }} />
+            <ShieldCheck size={15} strokeWidth={2.3} style={{ flexShrink: 0 }} />
             <span>{dict.paywall.campaignBanner}</span>
           </div>
 
-          {/* Clean 4-Point Pro Benefits (Compact zero-clip fit) */}
+          {!entitlements.isPro && (
+            <div
+              data-testid="paywall-balance-banner"
+              className="tabular"
+              style={{
+                fontSize: '0.78rem',
+                fontWeight: 600,
+                color: 'var(--text-secondary)',
+                textAlign: 'center',
+              }}
+            >
+              {interpolate(dict.paywall.balanceBanner, {
+                tokens: tokenBalance,
+                free: remainingFree,
+              })}
+            </div>
+          )}
+
+          {/* Compact 4-Point Benefits */}
           <div className="ios-group" style={{ background: 'var(--sheet-card)' }}>
             {features.map((feat) => (
-              <div key={feat} className="ios-row" style={{ minHeight: 38, padding: '8px 12px' }}>
-                <span style={{ display: 'inline-flex', alignItems: 'flex-start', gap: 9, fontSize: '0.84rem', lineHeight: 1.34, color: 'var(--text-primary)' }}>
-                  <Check size={16} color="var(--accent)" strokeWidth={2.4} style={{ flexShrink: 0, marginTop: 2 }} />
+              <div key={feat} className="ios-row" style={{ minHeight: 34, padding: '6px 12px' }}>
+                <span style={{ display: 'inline-flex', alignItems: 'flex-start', gap: 9, fontSize: '0.81rem', lineHeight: 1.32, color: 'var(--text-primary)' }}>
+                  <Check size={15} color="var(--accent)" strokeWidth={2.4} style={{ flexShrink: 0, marginTop: 2 }} />
                   <span>{feat}</span>
                 </span>
               </div>
             ))}
           </div>
 
-          {/* Fair 3-Plan Selector with Live StoreKit 2 Prices */}
+          {/* Affordable One-Time Token Packs + Unlimited Forever (Zero Subscriptions!) */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {PRO_PLAN_PRODUCTS.map((plan) => {
               const active = selectedId === plan.productId;
               const title =
-                plan.kind === 'yearly'
-                  ? dict.paywall.yearlyTitle
-                  : plan.kind === 'lifetime'
-                    ? dict.paywall.lifetimeTitle
-                    : dict.paywall.monthlyTitle;
+                plan.kind === 'tokens_15'
+                  ? dict.paywall.tokens15Title
+                  : plan.kind === 'tokens_50'
+                    ? dict.paywall.tokens50Title
+                    : dict.paywall.lifetimeTitle;
               const sub =
-                plan.kind === 'yearly'
-                  ? dict.paywall.yearlySub
+                plan.kind === 'tokens_15'
+                  ? dict.paywall.tokens15Sub
+                  : plan.kind === 'tokens_50'
+                    ? dict.paywall.tokens50Sub
+                    : dict.paywall.lifetimeSub;
+              const badge =
+                plan.kind === 'tokens_50'
+                  ? dict.paywall.tokens50Badge
                   : plan.kind === 'lifetime'
-                    ? dict.paywall.lifetimeSub
-                    : dict.paywall.monthlySub;
+                    ? dict.paywall.lifetimeBadge
+                    : null;
               const livePrice = storePrices[plan.productId] || plan.fallbackPriceDisplay;
 
               return (
@@ -172,7 +203,7 @@ export const PaywallModal: React.FC = () => {
                   }}
                   style={{
                     width: '100%',
-                    minHeight: 58,
+                    minHeight: 56,
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
@@ -186,29 +217,34 @@ export const PaywallModal: React.FC = () => {
                   }}
                 >
                   <div style={{ minWidth: 0 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-                      <span style={{ fontWeight: 700, fontSize: '0.96rem', color: 'var(--text-primary)' }}>{title}</span>
-                      {plan.kind === 'yearly' && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      {plan.kind === 'lifetime' ? (
+                        <Crown size={15} color="var(--accent)" strokeWidth={2.3} style={{ flexShrink: 0 }} />
+                      ) : (
+                        <Coins size={15} color="var(--accent)" strokeWidth={2.2} style={{ flexShrink: 0 }} />
+                      )}
+                      <span style={{ fontWeight: 700, fontSize: '0.95rem', color: 'var(--text-primary)' }}>{title}</span>
+                      {badge && (
                         <span
                           style={{
                             padding: '2px 7px',
                             borderRadius: 'var(--radius-full)',
-                            background: 'var(--accent)',
+                            background: plan.kind === 'lifetime' ? 'var(--green)' : 'var(--accent)',
                             color: '#FFFFFF',
-                            fontSize: '0.65rem',
+                            fontSize: '0.63rem',
                             fontWeight: 700,
                             letterSpacing: '0.02em',
                           }}
                         >
-                          {dict.paywall.yearlyBadge}
+                          {badge}
                         </span>
                       )}
                     </div>
-                    <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)', marginTop: 2 }}>
+                    <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', marginTop: 2 }}>
                       {sub}
                     </div>
                   </div>
-                  <div className="tabular" style={{ fontWeight: 700, fontSize: '1.06rem', color: active ? 'var(--accent)' : 'var(--text-primary)', flexShrink: 0 }}>
+                  <div className="tabular" style={{ fontWeight: 700, fontSize: '1.04rem', color: active ? 'var(--accent)' : 'var(--text-primary)', flexShrink: 0 }}>
                     {livePrice}
                   </div>
                 </button>
@@ -269,12 +305,12 @@ export const PaywallModal: React.FC = () => {
             disabled={busy}
             data-testid="paywall-restore-btn"
             onClick={() => void handleRestore()}
-            style={{ width: '100%', minHeight: 38, padding: '6px 12px', fontSize: '0.88rem' }}
+            style={{ width: '100%', minHeight: 36, padding: '6px 12px', fontSize: '0.86rem' }}
           >
             {dict.paywall.restorePurchases}
           </button>
 
-          <p style={{ margin: 0, fontSize: '0.7rem', color: 'var(--text-muted)', lineHeight: 1.42, textAlign: 'center' }}>
+          <p style={{ margin: 0, fontSize: '0.69rem', color: 'var(--text-muted)', lineHeight: 1.4, textAlign: 'center' }}>
             {dict.paywall.autoRenewalDisclosure}
           </p>
 

@@ -86,6 +86,8 @@ export interface ConversionJob {
   errorCode?: string;
   cloudWiped?: boolean;
   trialRefunded?: boolean;
+  /** True once this converted/edited output has been unlocked for saving/sharing (prevents double-charging). */
+  exportUnlocked?: boolean;
 }
 
 export interface ConversionHistoryRecord {

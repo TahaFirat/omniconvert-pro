@@ -96,6 +96,9 @@ export interface StoreKitProductInfo {
 export interface NativeEntitlementsSnapshot {
   isPro: boolean;
   isLifetime?: boolean;
+  hasLegacySubscription?: boolean;
+  tokenBalance?: number;
+  freeQuotaUsed?: number;
   activeProductIds: string[];
   expiresAtMs?: number;
 }
@@ -108,9 +111,25 @@ export interface OmniBillingPlugin {
     pending?: boolean;
     transactionId?: string;
     productId: string;
+    creditedTokens?: number;
+    tokenBalance?: number;
+    freeQuotaUsed?: number;
+    isPro?: boolean;
+    isLifetime?: boolean;
     expiresAtMs?: number;
   }>;
   checkActiveEntitlements(): Promise<NativeEntitlementsSnapshot>;
+  consumeQuota(options: { amount: number; freeLimit: number }): Promise<{
+    allowed: boolean;
+    freeUsed: number;
+    tokensSpent: number;
+    tokenBalance: number;
+    freeQuotaUsed: number;
+  }>;
+  refundQuota(options: { freeUsed: number; tokensSpent: number }): Promise<{
+    tokenBalance: number;
+    freeQuotaUsed: number;
+  }>;
   restorePurchases(): Promise<
     NativeEntitlementsSnapshot & {
       restoredProductIds: string[];

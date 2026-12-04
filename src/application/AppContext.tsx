@@ -56,14 +56,14 @@ import {
   fetchStoreKitPrices,
   getBatchLimit,
   getPresetLimit,
-  isProFeatureJob,
+  hasActiveProAccess,
   purchaseIapProduct,
-  refundProAccess,
-  reserveProAccess,
+  refundExportAccessNativeAware,
+  reserveExportAccessNativeAware,
   restoreStorePurchases,
   shouldTriggerNaturalReviewPrompt,
   syncSilentEntitlements,
-  type ProTrialReservation,
+  type ExportReservation,
 } from './billingService';
 import { buildOutputFileName, runConversionJob } from './conversionOrchestrator';
 
@@ -93,8 +93,9 @@ interface AppContextValue {
   pdfEditorFile: File | null;
   openPdfEditor: (file?: File | null) => void;
   closePdfEditor: () => void;
-  consumePdfExportProAccess: () => ProTrialReservation | null;
-  refundPdfExportProAccess: (reservation: ProTrialReservation) => void;
+  consumePdfExportProAccess: (onUnlockedAfterPurchase?: () => void) => Promise<ExportReservation | null>;
+  refundPdfExportProAccess: (reservation: ExportReservation) => Promise<void>;
+  unlockJobExport: (jobId: string, onUnlockedAfterPurchase?: () => void) => Promise<boolean>;
   recordEditedPdfResult: (
     sourceFile: File,
     editedBlob: Blob,
@@ -270,6 +271,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const toastTimerRef = useRef<number | null>(null);
   const entitlementsRef = useRef(entitlements);
   entitlementsRef.current = entitlements;
+  const jobsRef = useRef(jobs);
+  jobsRef.current = jobs;
+  const pendingAfterPurchaseRef = useRef<(() => void) | null>(null);
+
+  const setPaywallOpenSafe = useCallback((open: boolean) => {
+    setPaywallOpen(open);
+    if (!open) {
+      pendingAfterPurchaseRef.current = null;
+    }
+  }, []);
 
   const dict = DICTIONARIES[settings.locale] ?? DICTIONARIES.tr;
 
@@ -308,8 +319,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (
       synced.isPro !== entitlementsRef.current.isPro ||
       synced.isLifetime !== entitlementsRef.current.isLifetime ||
+      synced.hasLegacySubscription !== entitlementsRef.current.hasLegacySubscription ||
       synced.proExpiresAt !== entitlementsRef.current.proExpiresAt ||
-      synced.dailyProTrialsDate !== entitlementsRef.current.dailyProTrialsDate
+      synced.tokenBalance !== entitlementsRef.current.tokenBalance ||
+      synced.freeQuotaUsed !== entitlementsRef.current.freeQuotaUsed
     ) {
       commitEntitlements(synced);
     }
@@ -494,31 +507,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const executeJobInternal = useCallback(
-    async (job: ConversionJob, batchSize: number) => {
+    async (job: ConversionJob, _batchSize: number) => {
       const controller = new AbortController();
       abortMapRef.current.set(job.id, controller);
-
-      const usesPro = isProFeatureJob(job.plan, job.options, batchSize);
-      let reservation: ProTrialReservation = { usedType: 'free_standard' };
-      try {
-        const res = reserveProAccess(entitlementsRef.current, usesPro);
-        reservation = res.reservation;
-        if (res.nextState !== entitlementsRef.current) {
-          commitEntitlements(res.nextState);
-        }
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Pro required';
-        setJobs((prev) =>
-          prev.map((j) =>
-            j.id === job.id
-              ? { ...j, status: 'failed', errorCode: 'PRO_REQUIRED', errorMessage: message }
-              : j,
-          ),
-        );
-        setPaywallOpen(true);
-        abortMapRef.current.delete(job.id);
-        return;
-      }
 
       setJobs((prev) =>
         prev.map((j) => (j.id === job.id ? { ...j, status: 'running', progress: 5 } : j)),
@@ -535,6 +526,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           },
         });
 
+        const unlockedImmediately = hasActiveProAccess(entitlementsRef.current);
+
         setJobs((prev) =>
           prev.map((j) =>
             j.id === job.id
@@ -545,6 +538,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   completedAt: Date.now(),
                   output: res.output,
                   cloudWiped: res.cloudWiped,
+                  exportUnlocked: unlockedImmediately,
                 }
               : j,
           ),
@@ -565,28 +559,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           strippedExif: job.options.stripExif,
         });
 
-        setEntitlements((prev) => {
-          const next: EntitlementState = {
-            ...prev,
-            completedLocalConversions: prev.completedLocalConversions + 1,
-          };
-          localDb.saveEntitlements(next);
-          if (shouldTriggerNaturalReviewPrompt(next)) {
-            setReviewPromptVisible(true);
-          }
-          return next;
-        });
+        const nextEnt: EntitlementState = {
+          ...entitlementsRef.current,
+          completedLocalConversions: entitlementsRef.current.completedLocalConversions + 1,
+        };
+        commitEntitlements(nextEnt);
+        if (shouldTriggerNaturalReviewPrompt(nextEnt)) {
+          setReviewPromptVisible(true);
+        }
         void triggerHapticNotification('success');
       } catch (err) {
         const isCancel = err instanceof OmniError && err.code === 'JOB_CANCELLED';
-        let refunded = false;
-
-        if (reservation.usedType === 'daily_trial') {
-          const restored = refundProAccess(entitlementsRef.current, reservation);
-          commitEntitlements(restored);
-          refunded = true;
-        }
-
         const errCode = err instanceof OmniError ? err.code : 'CONVERSION_ERROR';
         const errMsg = err instanceof Error ? err.message : 'Unexpected conversion error';
 
@@ -598,7 +581,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   status: isCancel ? 'cancelled' : 'failed',
                   errorCode: errCode,
                   errorMessage: errMsg,
-                  trialRefunded: refunded,
                 }
               : j,
           ),
@@ -633,25 +615,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       sources: Array<{ file: File; formatId: string }>,
       options: ConversionOptions,
     ): Promise<boolean> => {
-      let resv: ProTrialReservation = { usedType: 'free_standard' };
-      try {
-        const r = reserveProAccess(entitlementsRef.current, true);
-        resv = r.reservation;
-        if (r.nextState !== entitlementsRef.current) {
-          commitEntitlements(r.nextState);
-        }
-      } catch {
-        setJobs((prev) =>
-          prev.map((j) =>
-            j.id === jobId
-              ? { ...j, status: 'failed', errorCode: 'PRO_REQUIRED', errorMessage: 'Pro required' }
-              : j,
-          ),
-        );
-        setPaywallOpen(true);
-        return false;
-      }
-
       const hasAnyPdf = sources.some((s) => s.formatId === 'pdf');
       const totalBytes = sources.reduce((sum, item) => sum + item.file.size, 0);
       setJobs((prev) =>
@@ -669,6 +632,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           'pdf',
           options.customOutputName,
         );
+        const unlockedImmediately = hasActiveProAccess(entitlementsRef.current);
         setJobs((prev) =>
           prev.map((j) =>
             j.id === jobId
@@ -677,6 +641,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   status: 'completed',
                   progress: 100,
                   completedAt: Date.now(),
+                  exportUnlocked: unlockedImmediately,
                   output: {
                     fileName,
                     mime: res.mime,
@@ -713,10 +678,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         void triggerHapticNotification('success');
         return true;
       } catch (err) {
-        if (resv.usedType === 'daily_trial') {
-          const restored = refundProAccess(entitlementsRef.current, resv);
-          commitEntitlements(restored);
-        }
         setJobs((prev) =>
           prev.map((j) =>
             j.id === jobId
@@ -724,7 +685,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   ...j,
                   status: 'failed',
                   errorMessage: err instanceof Error ? err.message : 'PDF birleştirme başarısız oldu',
-                  trialRefunded: resv.usedType === 'daily_trial',
                 }
               : j,
           ),
@@ -809,17 +769,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           stageLabel: `${snapshot.length} → PDF`,
         };
         Object.defineProperty(mergedJob.file, 'size', { value: totalBytes });
-
-        // Pre-check trial access before clearing selection & switching tabs
-        try {
-          const probe = reserveProAccess(entitlementsRef.current, true);
-          if (probe.reservation.usedType === 'daily_trial') {
-            // Undo probe — executeMergedPdfJobInternal reserves atomically
-          }
-        } catch {
-          setPaywallOpen(true);
-          return false;
-        }
 
         setJobs((prev) => [mergedJob, ...prev]);
         snapshot.forEach(revokeThumb);
@@ -970,19 +919,65 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setJobs((prev) => prev.filter((j) => j.status === 'running' || j.status === 'queued'));
   }, []);
 
+  const unlockJobExport = useCallback(
+    async (jobId: string, onUnlockedAfterPurchase?: () => void): Promise<boolean> => {
+      const target = jobsRef.current.find((j) => j.id === jobId);
+      if (!target) return false;
+      if (target.exportUnlocked || hasActiveProAccess(entitlementsRef.current)) {
+        if (!target.exportUnlocked) {
+          setJobs((prev) =>
+            prev.map((j) => (j.id === jobId ? { ...j, exportUnlocked: true } : j)),
+          );
+        }
+        return true;
+      }
+      try {
+        const res = await reserveExportAccessNativeAware(
+          entitlementsRef.current,
+          MONETIZATION_CONFIG.TOKENS_PER_EXPORT,
+        );
+        commitEntitlements(res.nextState);
+        setJobs((prev) =>
+          prev.map((j) => (j.id === jobId ? { ...j, exportUnlocked: true } : j)),
+        );
+        return true;
+      } catch {
+        pendingAfterPurchaseRef.current = onUnlockedAfterPurchase ?? null;
+        setPaywallOpen(true);
+        return false;
+      }
+    },
+    [commitEntitlements],
+  );
+
   const bundleCompletedAsZip = useCallback(async () => {
-    const done = jobs.filter((j) => j.status === 'completed' && j.output?.blob);
+    const done = jobsRef.current.filter((j) => j.status === 'completed' && j.output?.blob);
     if (done.length === 0) return;
-    if (!entitlementsRef.current.isPro && done.length > MONETIZATION_CONFIG.FREE_BATCH_LIMIT) {
-      setPaywallOpen(true);
-      return;
+
+    const lockedJobs = done.filter((j) => !j.exportUnlocked);
+    if (lockedJobs.length > 0 && !hasActiveProAccess(entitlementsRef.current)) {
+      try {
+        const res = await reserveExportAccessNativeAware(entitlementsRef.current, lockedJobs.length);
+        commitEntitlements(res.nextState);
+        const unlockedIds = new Set(lockedJobs.map((j) => j.id));
+        setJobs((prev) =>
+          prev.map((j) => (unlockedIds.has(j.id) ? { ...j, exportUnlocked: true } : j)),
+        );
+      } catch {
+        pendingAfterPurchaseRef.current = () => {
+          void bundleCompletedAsZip();
+        };
+        setPaywallOpen(true);
+        return;
+      }
     }
+
     const zipBlob = await bundleFilesAsZip(
       done.map((j) => ({ name: j.output!.fileName, blob: j.output!.blob! })),
     );
     await shareOrDownloadOutput(zipBlob, `OmniConvert_${Date.now()}.zip`);
     void triggerHapticNotification('success');
-  }, [jobs]);
+  }, [commitEntitlements]);
 
   const clearHistory = useCallback(() => {
     localDb.clearHistory();
@@ -1043,8 +1038,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const res = await purchaseIapProduct(entitlementsRef.current, productId);
         if (res.purchased) {
           commitEntitlements(res.nextState);
-          showToast(dict.paywall.purchaseSuccess);
+          if (res.creditedTokens && res.creditedTokens > 0) {
+            showToast(interpolate(dict.paywall.tokensAddedToast, { count: res.creditedTokens }));
+          } else {
+            showToast(dict.paywall.purchaseSuccess);
+          }
           void triggerHapticNotification('success');
+          const pending = pendingAfterPurchaseRef.current;
+          pendingAfterPurchaseRef.current = null;
+          if (pending) {
+            window.setTimeout(() => {
+              pending();
+            }, 220);
+          }
         } else if (res.pending) {
           showToast(dict.paywall.purchasePending);
         }
@@ -1059,7 +1065,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return { purchased: false, errorMessage };
       }
     },
-    [commitEntitlements, dict.paywall.purchaseFailed, dict.paywall.purchasePending, dict.paywall.purchaseSuccess, showToast],
+    [
+      commitEntitlements,
+      dict.paywall.purchaseFailed,
+      dict.paywall.purchasePending,
+      dict.paywall.purchaseSuccess,
+      dict.paywall.tokensAddedToast,
+      showToast,
+    ],
   );
 
   const restorePurchases = useCallback(async (): Promise<{ restored: boolean; errorMessage?: string }> => {
@@ -1069,6 +1082,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (res.restoredAny) {
         showToast(dict.settings.restoreSuccess);
         void triggerHapticNotification('success');
+        const pending = pendingAfterPurchaseRef.current;
+        pendingAfterPurchaseRef.current = null;
+        if (pending) {
+          window.setTimeout(() => {
+            pending();
+          }, 220);
+        }
       } else {
         showToast(dict.settings.restoreEmpty);
       }
@@ -1128,23 +1148,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [commitEntitlements]);
 
-  const consumePdfExportProAccess = useCallback((): ProTrialReservation | null => {
-    try {
-      const res = reserveProAccess(entitlementsRef.current, true);
-      if (res.nextState !== entitlementsRef.current) {
+  const consumePdfExportProAccess = useCallback(
+    async (onUnlockedAfterPurchase?: () => void): Promise<ExportReservation | null> => {
+      try {
+        const res = await reserveExportAccessNativeAware(
+          entitlementsRef.current,
+          MONETIZATION_CONFIG.TOKENS_PER_EXPORT,
+        );
         commitEntitlements(res.nextState);
+        return res.reservation;
+      } catch {
+        pendingAfterPurchaseRef.current = onUnlockedAfterPurchase ?? null;
+        setPaywallOpen(true);
+        return null;
       }
-      return res.reservation;
-    } catch {
-      setPaywallOpen(true);
-      return null;
-    }
-  }, [commitEntitlements]);
+    },
+    [commitEntitlements],
+  );
 
   const refundPdfExportProAccess = useCallback(
-    (reservation: ProTrialReservation) => {
-      if (reservation.usedType !== 'daily_trial') return;
-      const restored = refundProAccess(entitlementsRef.current, reservation);
+    async (reservation: ExportReservation) => {
+      if (reservation.usedType === 'unlimited') return;
+      const restored = await refundExportAccessNativeAware(entitlementsRef.current, reservation);
       commitEntitlements(restored);
     },
     [commitEntitlements],
@@ -1202,6 +1227,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         status: 'completed',
         progress: 100,
         stageLabel: `PDF (${editCount})`,
+        exportUnlocked: true,
         output: {
           fileName: outName,
           mime: 'application/pdf',
@@ -1248,13 +1274,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     closePdfEditor,
     consumePdfExportProAccess,
     refundPdfExportProAccess,
+    unlockJobExport,
     recordEditedPdfResult,
     hasFullscreenOverlay: overlayCount > 0 || activeWorkspace !== null || pdfEditorOpen,
     registerOverlay,
     toastMessage,
     showToast,
     paywallOpen,
-    setPaywallOpen,
+    setPaywallOpen: setPaywallOpenSafe,
     reviewPromptVisible,
     dismissReviewPrompt,
     settings,

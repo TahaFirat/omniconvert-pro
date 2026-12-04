@@ -5,12 +5,15 @@ import { OfflineLockedError, ZipBombError } from '../core/errors';
 import { buildRenamedFileName, sanitizeFileNameBase, splitFileName } from '../core/fileNameUtils';
 import {
   applyStoreKitSnapshot,
+  getRemainingFreeExports,
+  getTokenBalance,
   hasActiveProAccess,
-  isProFeatureJob,
-  refundProAccess,
-  reserveProAccess,
+  purchaseIapProduct,
+  refundExportAccess,
+  reserveExportAccess,
   shouldTriggerNaturalReviewPrompt,
 } from '../application/billingService';
+import { MONETIZATION_CONFIG } from '../core/constants';
 import { createInitialEntitlementState } from '../domain/entities/billing';
 import { DEFAULT_CONVERSION_OPTIONS } from '../domain/entities/job';
 import { conversionGraph } from '../domain/graph/conversionGraph';
@@ -232,49 +235,53 @@ describe('Physical Network Guard & Local Tier 2 Engines', () => {
   });
 });
 
-describe('Fair Balanced Pro Monetization, File Renaming & Trial Refund Invariants', () => {
-  it('keeps everyday conversions unlimited, grants 1 daily free Pro trial, gates PDF exports, and refunds on failure', () => {
+describe('Token + Unlimited Monetization, 1 Free Right, Keychain Sync & Refund Invariants', () => {
+  it('grants exactly 1 free export right, blocks 2nd save until tokens/unlimited are purchased, supports mixed free+token ZIP export, and refunds cleanly on error', async () => {
     let state = createInitialEntitlementState();
+    expect(getRemainingFreeExports(state)).toBe(1);
+    expect(getTokenBalance(state)).toBe(0);
 
-    // Standard conversions NEVER spend trials
-    for (let i = 0; i < 10; i++) {
-      const std = reserveProAccess(state, false);
-      expect(std.reservation.usedType).toBe('free_standard');
-      state = std.nextState;
-    }
-    expect(state.dailyProTrialsUsed).toBe(0);
+    // 1st export uses the single free right
+    const first = reserveExportAccess(state, 1);
+    expect(first.reservation.usedType).toBe('free_right');
+    expect(first.reservation.freeUsed).toBe(1);
+    expect(first.reservation.tokensSpent).toBe(0);
+    state = first.nextState;
+    expect(getRemainingFreeExports(state)).toBe(0);
 
-    // PDF exports count as Pro features
-    expect(
-      isProFeatureJob(
-        {
-          sourceFormat: 'jpg',
-          targetFormat: 'pdf',
-          steps: [],
-          highestTier: 2,
-          requiresCloud: false,
-          totalWeight: 20,
-          estimatedMs: 200,
-          warnings: [],
-          blockedByOfflineLock: false,
-        },
-        DEFAULT_CONVERSION_OPTIONS,
-        1,
-      ),
-    ).toBe(true);
+    // 2nd export throws InsufficientCreditsError until user buys tokens or Unlimited
+    expect(() => reserveExportAccess(state, 1)).toThrow();
 
-    // 1 daily free Pro feature trial
-    const r = reserveProAccess(state, true);
-    expect(r.reservation.usedType).toBe('daily_trial');
-    state = r.nextState;
-    expect(state.dailyProTrialsUsed).toBe(1);
+    // Failure refunds the free right cleanly
+    const refundedFree = refundExportAccess(state, first.reservation);
+    expect(getRemainingFreeExports(refundedFree)).toBe(1);
 
-    // 2nd Pro trial blocked until next day or Pro upgrade
-    expect(() => reserveProAccess(state, true)).toThrow();
+    // Buying 15 Tokens credits +15 never-expiring tokens
+    const buy15 = await purchaseIapProduct(state, MONETIZATION_CONFIG.PRODUCTS.TOKENS_15);
+    expect(buy15.purchased).toBe(true);
+    expect(buy15.creditedTokens).toBe(15);
+    expect(buy15.nextState.tokenBalance).toBe(15);
 
-    // Failure refunds trial immediately
-    const refunded = refundProAccess(state, { usedType: 'daily_trial' });
-    expect(refunded.dailyProTrialsUsed).toBe(0);
+    // Exporting spends 1 token & failure refunds it back
+    const tokUse = reserveExportAccess(buy15.nextState, 1);
+    expect(tokUse.reservation.usedType).toBe('tokens');
+    expect(tokUse.nextState.tokenBalance).toBe(14);
+    const tokRefunded = refundExportAccess(tokUse.nextState, tokUse.reservation);
+    expect(tokRefunded.tokenBalance).toBe(15);
+
+    // Mixed export (1 free right + 2 tokens = 3 files in ZIP) works seamlessly
+    const mixed = reserveExportAccess({ ...refundedFree, tokenBalance: 5 }, 3);
+    expect(mixed.reservation).toEqual({ usedType: 'mixed', freeUsed: 1, tokensSpent: 2 });
+    expect(mixed.nextState.freeQuotaUsed).toBe(1);
+    expect(mixed.nextState.tokenBalance).toBe(3);
+
+    // Buying Lifetime Unlimited spends 0 tokens forever
+    const buyLife = await purchaseIapProduct(tokRefunded, MONETIZATION_CONFIG.PRODUCTS.PRO_LIFETIME);
+    expect(buyLife.purchased).toBe(true);
+    expect(buyLife.nextState.isLifetime).toBe(true);
+    const unlimitedUse = reserveExportAccess(buyLife.nextState, 10);
+    expect(unlimitedUse.reservation.usedType).toBe('unlimited');
+    expect(unlimitedUse.nextState.tokenBalance).toBe(15);
   });
 
   it('safely sanitizes and preserves extensions when renaming PDFs and other files', () => {
@@ -316,10 +323,23 @@ describe('Fair Balanced Pro Monetization, File Renaming & Trial Refund Invariant
     expect(downgraded.isPro).toBe(false);
     expect(downgraded.proExpiresAt).toBeUndefined();
 
+    // Keychain token balance & free quota sync authoritatively from native StoreKit snapshot
+    const withTokens = applyStoreKitSnapshot(downgraded, {
+      isPro: false,
+      isLifetime: false,
+      tokenBalance: 50,
+      freeQuotaUsed: 1,
+      activeProductIds: [],
+    });
+    expect(withTokens.tokenBalance).toBe(50);
+    expect(withTokens.freeQuotaUsed).toBe(1);
+
     // Lifetime always remains active when returned
-    const lifetime = applyStoreKitSnapshot(downgraded, {
+    const lifetime = applyStoreKitSnapshot(withTokens, {
       isPro: true,
       isLifetime: true,
+      tokenBalance: 50,
+      freeQuotaUsed: 1,
       activeProductIds: ['com.omniconvert.pro.lifetime'],
     });
     expect(lifetime.isPro).toBe(true);

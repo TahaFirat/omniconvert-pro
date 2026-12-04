@@ -92,15 +92,70 @@ describe('OmniConvert Pro UI, PDF Merge, Preview & Store Compliance Flows', () =
     });
   });
 
-  it('opens balanced 3-tier Pro Paywall (Yearly, Lifetime, Monthly) with Restore Purchases', async () => {
+  it('opens Token & Unlimited Paywall (15 Tokens, 50 Tokens, Lifetime) with Restore Purchases and gates 2nd save after 1 free right', async () => {
     render(<App />);
+    // 1. Open Paywall from Settings and verify zero subscriptions — only 15 Tokens, 50 Tokens & Lifetime!
     fireEvent.click(screen.getByTestId('nav-settings'));
     fireEvent.click(await screen.findByTestId('open-paywall-btn'));
 
-    expect(await screen.findByTestId('plan-yearly')).toBeInTheDocument();
+    expect(await screen.findByTestId('plan-tokens_15')).toBeInTheDocument();
+    expect(screen.getByTestId('plan-tokens_50')).toBeInTheDocument();
     expect(screen.getByTestId('plan-lifetime')).toBeInTheDocument();
-    expect(screen.getByTestId('plan-monthly')).toBeInTheDocument();
     expect(screen.getByTestId('paywall-restore-btn')).toBeInTheDocument();
+    expect(screen.queryByTestId('plan-monthly')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('plan-yearly')).not.toBeInTheDocument();
+
+    // Close paywall, convert 2 JSON -> YAML files, verify 1st save uses 1 free right & 2nd save opens Paywall!
+    fireEvent.click(screen.getByRole('button', { name: /Kapat|Close/i }));
+    fireEvent.click(screen.getByTestId('nav-convert'));
+
+    const fileInput = screen.getByTestId('file-input');
+    fireEvent.change(fileInput, {
+      target: {
+        files: [
+          new File([JSON.stringify({ a: 1 })], 'dosya1.json', { type: 'application/json' }),
+          new File([JSON.stringify({ b: 2 })], 'dosya2.json', { type: 'application/json' }),
+        ],
+      },
+    });
+
+    fireEvent.click(await screen.findByTestId('choose-target-btn'));
+    fireEvent.click(await screen.findByTestId('target-option-yaml'));
+    fireEvent.click(screen.getByTestId('start-conversion-btn'));
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId('queue-job-completed').length).toBe(2);
+    });
+
+    const shareBtns = screen.getAllByTestId('queue-share-btn');
+    // 1st file save uses the 1 free right (no paywall!)
+    fireEvent.click(shareBtns[0]);
+    await waitFor(() => {
+      expect(screen.queryByTestId('plan-tokens_50')).not.toBeInTheDocument();
+    });
+
+    // Re-saving the SAME 1st file costs 0 extra tokens (already unlocked!)
+    fireEvent.click(shareBtns[0]);
+    await waitFor(() => {
+      expect(screen.queryByTestId('plan-tokens_50')).not.toBeInTheDocument();
+    });
+
+    // 2nd distinct file save triggers Token & Unlimited Paywall!
+    fireEvent.click(shareBtns[1]);
+    expect(await screen.findByTestId('plan-tokens_50')).toBeInTheDocument();
+
+    // Buying 15 Tokens right from the save-triggered Paywall deducts 1 token for the pending 2nd file (15 -> 14)!
+    fireEvent.click(screen.getByTestId('plan-tokens_15'));
+    fireEvent.click(screen.getByTestId('paywall-continue-btn'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('plan-tokens_50')).not.toBeInTheDocument();
+    });
+    await waitFor(
+      () => {
+        expect(screen.getByTestId('topbar-balance-btn')).toHaveTextContent('14');
+      },
+      { timeout: 2000 },
+    );
   });
 
   it('opens PDF Text Editor exclusively with TopBar and BottomNav hidden', async () => {
