@@ -3,11 +3,10 @@ import { createPortal } from 'react-dom';
 import { ChevronRight, X } from 'lucide-react';
 import { useApp } from '../../application/AppContext';
 import {
-  getRemainingFreeExports,
   getTokenBalance,
   hasActiveProAccess,
 } from '../../application/billingService';
-import { APP_CONFIG, MONETIZATION_CONFIG, OPEN_SOURCE_NOTICES } from '../../core/constants';
+import { APP_CONFIG, OPEN_SOURCE_NOTICES } from '../../core/constants';
 import { SUPPORTED_LOCALES } from '../../core/i18n';
 import type { ThemeMode } from '../../infrastructure/storage/localDb';
 import { formatFileSize } from '../components/formatBytes';
@@ -34,13 +33,17 @@ export const SettingsScreen: React.FC = () => {
   const [confirmReset, setConfirmReset] = useState(false);
 
   const isUnlimited = hasActiveProAccess(entitlements);
-  const remainingFree = getRemainingFreeExports(entitlements);
   const tokenBalance = getTokenBalance(entitlements);
+  const hasManageableSubscription = Boolean(
+    (entitlements.hasActiveSubscription || entitlements.hasLegacySubscription) && !entitlements.isLifetime,
+  );
   const planLabel = entitlements.isLifetime
     ? dict.settings.proStatusLifetime
     : isUnlimited
       ? dict.settings.proStatusActive
-      : dict.settings.proStatusFree;
+      : tokenBalance > 0
+        ? dict.settings.proStatusTokens
+        : dict.settings.proStatusFree;
 
   const themes: Array<{ id: ThemeMode; label: string }> = [
     { id: 'system', label: dict.settings.themeSystem },
@@ -103,27 +106,19 @@ export const SettingsScreen: React.FC = () => {
           </div>
 
           {!isUnlimited && (
-            <>
-              <div className="ios-row">
-                <span style={{ fontWeight: 500, fontSize: '0.94rem' }}>{dict.settings.tokenBalanceLabel}</span>
-                <span
-                  data-testid="settings-token-balance"
-                  className="tabular"
-                  style={{ color: tokenBalance > 0 ? 'var(--accent)' : 'var(--text-muted)', fontSize: '0.92rem', fontWeight: 700 }}
-                >
-                  {tokenBalance}
-                </span>
-              </div>
-              <div className="ios-row">
-                <span style={{ fontWeight: 500, fontSize: '0.94rem' }}>{dict.settings.dailyTrials}</span>
-                <span className="tabular" style={{ color: 'var(--text-muted)', fontSize: '0.92rem', fontWeight: 500 }}>
-                  {remainingFree} / {MONETIZATION_CONFIG.FREE_EXPORT_LIMIT}
-                </span>
-              </div>
-            </>
+            <div className="ios-row">
+              <span style={{ fontWeight: 500, fontSize: '0.94rem' }}>{dict.settings.tokenBalanceLabel}</span>
+              <span
+                data-testid="settings-token-balance"
+                className="tabular"
+                style={{ color: tokenBalance > 0 ? 'var(--accent)' : 'var(--text-muted)', fontSize: '0.92rem', fontWeight: 700 }}
+              >
+                {tokenBalance}
+              </span>
+            </div>
           )}
 
-          {entitlements.hasLegacySubscription && !entitlements.isLifetime && (
+          {hasManageableSubscription && (
             <button
               type="button"
               className="ios-row ios-row-interactive"

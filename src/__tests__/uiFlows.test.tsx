@@ -22,6 +22,19 @@ async function createSamplePdfFile(name: string, pages = 1): Promise<File> {
 describe('OmniConvert Pro UI, PDF Merge, Preview & Store Compliance Flows', () => {
   beforeEach(() => {
     localStorage.clear();
+    localStorage.setItem('omniconvert_onboarding_seen_v1', 'true');
+  });
+
+  it('shows Day-0 onboarding on first launch and opens 2-tab Paywall directly when user taps View Plans', async () => {
+    localStorage.clear();
+    render(<App />);
+    expect(screen.getByTestId('onboarding-modal')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('onboarding-plans-btn'));
+    expect(screen.queryByTestId('onboarding-modal')).not.toBeInTheDocument();
+    expect(await screen.findByTestId('plan-yearly')).toBeInTheDocument();
+    expect(screen.getByTestId('plan-lifetime')).toBeInTheDocument();
+    expect(screen.getByTestId('plan-monthly')).toBeInTheDocument();
   });
 
   it('toggles Offline Mode from TopBar and displays subtle offline status', () => {
@@ -92,21 +105,23 @@ describe('OmniConvert Pro UI, PDF Merge, Preview & Store Compliance Flows', () =
     });
   });
 
-  it('opens Token & Unlimited Paywall (15 Tokens, 50 Tokens, Lifetime) with Restore Purchases and gates 2nd save after 1 free right', async () => {
+  it('opens 2-tab Pro & Token Paywall (Yearly/Lifetime/Monthly + 50/15 Tokens), gates 1st save with 0 free exports, and deducts 1 token after purchase', async () => {
     render(<App />);
-    // 1. Open Paywall from Settings and verify zero subscriptions — only 15 Tokens, 50 Tokens & Lifetime!
+    // 1. Open Paywall from Settings and verify Pro tab (Yearly, Lifetime, Monthly) + Token tab (50 & 15 Tokens)
     fireEvent.click(screen.getByTestId('nav-settings'));
     fireEvent.click(await screen.findByTestId('open-paywall-btn'));
 
-    expect(await screen.findByTestId('plan-tokens_15')).toBeInTheDocument();
-    expect(screen.getByTestId('plan-tokens_50')).toBeInTheDocument();
+    expect(await screen.findByTestId('plan-yearly')).toBeInTheDocument();
     expect(screen.getByTestId('plan-lifetime')).toBeInTheDocument();
+    expect(screen.getByTestId('plan-monthly')).toBeInTheDocument();
     expect(screen.getByTestId('paywall-restore-btn')).toBeInTheDocument();
-    expect(screen.queryByTestId('plan-monthly')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('plan-yearly')).not.toBeInTheDocument();
 
-    // Close paywall, convert 2 JSON -> YAML files, verify 1st save uses 1 free right & 2nd save opens Paywall!
-    fireEvent.click(screen.getByRole('button', { name: /Kapat|Close/i }));
+    fireEvent.click(screen.getByTestId('paywall-tab-tokens'));
+    expect(await screen.findByTestId('plan-tokens_50')).toBeInTheDocument();
+    expect(screen.getByTestId('plan-tokens_15')).toBeInTheDocument();
+
+    // Close paywall, convert 2 JSON -> YAML files, verify locked preview shows unlock banner & 1st save opens Paywall!
+    fireEvent.click(screen.getByTestId('paywall-close-btn'));
     fireEvent.click(screen.getByTestId('nav-convert'));
 
     const fileInput = screen.getByTestId('file-input');
@@ -127,28 +142,23 @@ describe('OmniConvert Pro UI, PDF Merge, Preview & Store Compliance Flows', () =
       expect(screen.getAllByTestId('queue-job-completed').length).toBe(2);
     });
 
+    // Locked preview displays unlock banner CTA for non-Pro users with 0 tokens
+    const previewBtns = screen.getAllByTestId('queue-preview-btn');
+    fireEvent.click(previewBtns[0]);
+    expect(await screen.findByTestId('preview-unlock-banner-btn')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('preview-close-btn'));
+
     const shareBtns = screen.getAllByTestId('queue-share-btn');
-    // 1st file save uses the 1 free right (no paywall!)
+    // 1st file save triggers Paywall immediately (FREE_EXPORT_LIMIT = 0!)
     fireEvent.click(shareBtns[0]);
-    await waitFor(() => {
-      expect(screen.queryByTestId('plan-tokens_50')).not.toBeInTheDocument();
-    });
+    expect(await screen.findByTestId('plan-yearly')).toBeInTheDocument();
 
-    // Re-saving the SAME 1st file costs 0 extra tokens (already unlocked!)
-    fireEvent.click(shareBtns[0]);
-    await waitFor(() => {
-      expect(screen.queryByTestId('plan-tokens_50')).not.toBeInTheDocument();
-    });
-
-    // 2nd distinct file save triggers Token & Unlimited Paywall!
-    fireEvent.click(shareBtns[1]);
-    expect(await screen.findByTestId('plan-tokens_50')).toBeInTheDocument();
-
-    // Buying 15 Tokens right from the save-triggered Paywall deducts 1 token for the pending 2nd file (15 -> 14)!
-    fireEvent.click(screen.getByTestId('plan-tokens_15'));
+    // Switch to Token tab, buy 15 Tokens -> auto-resumes pending 1st file save and deducts 1 token (15 -> 14)!
+    fireEvent.click(screen.getByTestId('paywall-tab-tokens'));
+    fireEvent.click(await screen.findByTestId('plan-tokens_15'));
     fireEvent.click(screen.getByTestId('paywall-continue-btn'));
     await waitFor(() => {
-      expect(screen.queryByTestId('plan-tokens_50')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('plan-tokens_15')).not.toBeInTheDocument();
     });
     await waitFor(
       () => {
@@ -156,6 +166,18 @@ describe('OmniConvert Pro UI, PDF Merge, Preview & Store Compliance Flows', () =
       },
       { timeout: 2000 },
     );
+
+    // Re-saving the SAME 1st file costs 0 extra tokens (stays at 14!)
+    fireEvent.click(shareBtns[0]);
+    await waitFor(() => {
+      expect(screen.getByTestId('topbar-balance-btn')).toHaveTextContent('14');
+    });
+
+    // Saving 2nd distinct file consumes 1 token (14 -> 13) with no paywall!
+    fireEvent.click(shareBtns[1]);
+    await waitFor(() => {
+      expect(screen.getByTestId('topbar-balance-btn')).toHaveTextContent('13');
+    });
   });
 
   it('opens PDF Text Editor exclusively with TopBar and BottomNav hidden', async () => {

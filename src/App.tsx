@@ -4,6 +4,7 @@ import { Star } from 'lucide-react';
 import { AppProvider, useApp } from './application/AppContext';
 import { interpolate } from './core/i18n';
 import { BottomNav } from './presentation/components/BottomNav';
+import { OnboardingModal } from './presentation/components/OnboardingModal';
 import { TopBar } from './presentation/components/TopBar';
 import { ConvertScreen } from './presentation/screens/ConvertScreen';
 import { HistoryPresetsScreen } from './presentation/screens/HistoryPresetsScreen';
@@ -38,6 +39,7 @@ const AppShell: React.FC = () => {
 
   const sharedOverlays = (
     <>
+      <OnboardingModal />
       <PaywallModal />
 
       {/* Natural 5-Star In-App Review Prompt ONLY after 3rd successful on-device conversion */}

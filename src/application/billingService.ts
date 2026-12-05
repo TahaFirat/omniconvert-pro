@@ -3,6 +3,7 @@ import { InsufficientCreditsError } from '../core/errors';
 import {
   PRO_PLAN_PRODUCTS,
   type EntitlementState,
+  type StoreProductMetaMap,
   type StoreProductPriceMap,
 } from '../domain/entities/billing';
 import {
@@ -51,7 +52,8 @@ export function normalizeEntitlementState(state: EntitlementState, nowMs = Date.
     return {
       ...state,
       isPro: effectivePro,
-      hasLegacySubscription: effectivePro ? state.hasLegacySubscription : false,
+      hasActiveSubscription: effectivePro ? Boolean(state.hasActiveSubscription || state.hasLegacySubscription) && !state.isLifetime : false,
+      hasLegacySubscription: effectivePro ? Boolean(state.hasActiveSubscription || state.hasLegacySubscription) && !state.isLifetime : false,
       proExpiresAt: effectivePro ? state.proExpiresAt : undefined,
     };
   }
@@ -225,14 +227,22 @@ export function applyStoreKitSnapshot(
   const activeIds = snapshot.activeProductIds ?? [];
   const hasLifetime =
     Boolean(snapshot.isLifetime) || activeIds.includes(MONETIZATION_CONFIG.PRODUCTS.PRO_LIFETIME);
-  const isPro = Boolean(snapshot.isPro || hasLifetime);
-  const hasLegacySubscription = Boolean(snapshot.hasLegacySubscription && !hasLifetime && isPro);
+  const hasSubFromIds =
+    activeIds.includes(MONETIZATION_CONFIG.PRODUCTS.PRO_MONTHLY) ||
+    activeIds.includes(MONETIZATION_CONFIG.PRODUCTS.PRO_YEARLY);
+  const isPro = Boolean(snapshot.isPro || hasLifetime || hasSubFromIds);
+  const hasActiveSubscription = Boolean(
+    (snapshot.hasActiveSubscription || snapshot.hasLegacySubscription || hasSubFromIds) &&
+      !hasLifetime &&
+      isPro,
+  );
 
   return {
     ...state,
     isPro,
     isLifetime: hasLifetime,
-    hasLegacySubscription,
+    hasActiveSubscription,
+    hasLegacySubscription: hasActiveSubscription,
     proExpiresAt: hasLifetime ? undefined : isPro ? snapshot.expiresAtMs ?? state.proExpiresAt : undefined,
     tokenBalance:
       typeof snapshot.tokenBalance === 'number' && Number.isFinite(snapshot.tokenBalance)
@@ -246,45 +256,71 @@ export function applyStoreKitSnapshot(
 }
 
 /**
- * Loads live localized StoreKit 2 displayPrice values directly from Apple App Store (TRY/USD/EUR).
+ * Loads live localized StoreKit 2 displayPrice & introductory offer eligibility directly from Apple App Store.
  */
-export async function fetchStoreKitPrices(locale = 'tr'): Promise<StoreProductPriceMap> {
-  const defaults: StoreProductPriceMap = {};
+export async function fetchStoreKitProductMeta(locale = 'tr'): Promise<StoreProductMetaMap> {
+  const meta: StoreProductMetaMap = {};
   const fallbackByLocale: Record<string, Record<string, string>> = {
     tr: {
       [MONETIZATION_CONFIG.PRODUCTS.TOKENS_15]: '₺59,99',
       [MONETIZATION_CONFIG.PRODUCTS.TOKENS_50]: '₺119,99',
-      [MONETIZATION_CONFIG.PRODUCTS.PRO_LIFETIME]: '₺299,99',
+      [MONETIZATION_CONFIG.PRODUCTS.PRO_MONTHLY]: '₺199,99',
+      [MONETIZATION_CONFIG.PRODUCTS.PRO_YEARLY]: '₺999,99',
+      [MONETIZATION_CONFIG.PRODUCTS.PRO_LIFETIME]: '₺1.999,99',
     },
     de: {
       [MONETIZATION_CONFIG.PRODUCTS.TOKENS_15]: '€0,99',
       [MONETIZATION_CONFIG.PRODUCTS.TOKENS_50]: '€1,99',
-      [MONETIZATION_CONFIG.PRODUCTS.PRO_LIFETIME]: '€5,99',
+      [MONETIZATION_CONFIG.PRODUCTS.PRO_MONTHLY]: '€2,99',
+      [MONETIZATION_CONFIG.PRODUCTS.PRO_YEARLY]: '€19,99',
+      [MONETIZATION_CONFIG.PRODUCTS.PRO_LIFETIME]: '€29,99',
     },
     es: {
       [MONETIZATION_CONFIG.PRODUCTS.TOKENS_15]: '€0,99',
       [MONETIZATION_CONFIG.PRODUCTS.TOKENS_50]: '€1,99',
-      [MONETIZATION_CONFIG.PRODUCTS.PRO_LIFETIME]: '€5,99',
+      [MONETIZATION_CONFIG.PRODUCTS.PRO_MONTHLY]: '€2,99',
+      [MONETIZATION_CONFIG.PRODUCTS.PRO_YEARLY]: '€19,99',
+      [MONETIZATION_CONFIG.PRODUCTS.PRO_LIFETIME]: '€29,99',
     },
   };
   const locMap = fallbackByLocale[locale];
   for (const p of PRO_PLAN_PRODUCTS) {
-    defaults[p.productId] = locMap?.[p.productId] ?? p.fallbackPriceDisplay;
+    const isYearly = p.productId === MONETIZATION_CONFIG.PRODUCTS.PRO_YEARLY;
+    meta[p.productId] = {
+      displayPrice: locMap?.[p.productId] ?? p.fallbackPriceDisplay,
+      hasFreeTrial: isYearly,
+      freeTrialDays: isYearly ? 3 : 0,
+      isEligibleForIntroOffer: isYearly,
+    };
   }
-  if (!isNativeIos()) return defaults;
+  if (!isNativeIos()) return meta;
   try {
     const res = await OmniBilling.getProducts({
       productIds: PRO_PLAN_PRODUCTS.map((p) => p.productId),
     });
     for (const prod of res.products ?? []) {
       if (prod.id && prod.displayPrice) {
-        defaults[prod.id] = prod.displayPrice;
+        meta[prod.id] = {
+          displayPrice: prod.displayPrice,
+          hasFreeTrial: Boolean(prod.hasFreeTrial),
+          freeTrialDays: typeof prod.freeTrialDays === 'number' ? prod.freeTrialDays : 0,
+          isEligibleForIntroOffer: Boolean(prod.isEligibleForIntroOffer),
+        };
       }
     }
   } catch {
     // Keep localized fallback prices if offline
   }
-  return defaults;
+  return meta;
+}
+
+export async function fetchStoreKitPrices(locale = 'tr'): Promise<StoreProductPriceMap> {
+  const meta = await fetchStoreKitProductMeta(locale);
+  const prices: StoreProductPriceMap = {};
+  for (const [id, info] of Object.entries(meta)) {
+    prices[id] = info.displayPrice;
+  }
+  return prices;
 }
 
 export async function purchaseIapProduct(
@@ -292,6 +328,10 @@ export async function purchaseIapProduct(
   productId: string,
 ): Promise<PurchaseProductResult> {
   const tokenGrant = MONETIZATION_CONFIG.TOKEN_GRANTS[productId] ?? 0;
+  const isLifetimeProduct = productId === MONETIZATION_CONFIG.PRODUCTS.PRO_LIFETIME;
+  const isSubscriptionProduct =
+    productId === MONETIZATION_CONFIG.PRODUCTS.PRO_MONTHLY ||
+    productId === MONETIZATION_CONFIG.PRODUCTS.PRO_YEARLY;
 
   if (isNativeIos()) {
     const res = await OmniBilling.purchaseProduct({ productId });
@@ -304,18 +344,20 @@ export async function purchaseIapProduct(
       };
     }
 
+    const nextIsLifetime = Boolean(res.isLifetime ?? state.isLifetime) || isLifetimeProduct;
+    const nextIsPro =
+      Boolean(res.isPro ?? state.isPro) || isLifetimeProduct || isSubscriptionProduct;
+    const nextHasActiveSub = nextIsLifetime
+      ? false
+      : Boolean(res.hasActiveSubscription ?? state.hasActiveSubscription) || isSubscriptionProduct;
+
     const nextState: EntitlementState = {
       ...state,
-      isPro: Boolean(res.isPro ?? state.isPro) || productId === MONETIZATION_CONFIG.PRODUCTS.PRO_LIFETIME,
-      isLifetime:
-        Boolean(res.isLifetime ?? state.isLifetime) ||
-        productId === MONETIZATION_CONFIG.PRODUCTS.PRO_LIFETIME,
-      hasLegacySubscription:
-        productId === MONETIZATION_CONFIG.PRODUCTS.PRO_LIFETIME ? false : state.hasLegacySubscription,
-      proExpiresAt:
-        productId === MONETIZATION_CONFIG.PRODUCTS.PRO_LIFETIME
-          ? undefined
-          : res.expiresAtMs ?? state.proExpiresAt,
+      isPro: nextIsPro,
+      isLifetime: nextIsLifetime,
+      hasActiveSubscription: nextHasActiveSub,
+      hasLegacySubscription: nextHasActiveSub,
+      proExpiresAt: nextIsLifetime ? undefined : res.expiresAtMs ?? state.proExpiresAt,
       tokenBalance:
         typeof res.tokenBalance === 'number'
           ? Math.max(0, res.tokenBalance)
@@ -332,14 +374,34 @@ export async function purchaseIapProduct(
   }
 
   // Web / test simulation
-  if (productId === MONETIZATION_CONFIG.PRODUCTS.PRO_LIFETIME) {
+  if (isLifetimeProduct) {
     return {
       nextState: {
         ...state,
         isPro: true,
         isLifetime: true,
+        hasActiveSubscription: false,
         hasLegacySubscription: false,
         proExpiresAt: undefined,
+      },
+      purchased: true,
+      creditedTokens: 0,
+    };
+  }
+
+  if (isSubscriptionProduct) {
+    const durationMs =
+      productId === MONETIZATION_CONFIG.PRODUCTS.PRO_YEARLY
+        ? 365 * 24 * 60 * 60 * 1000
+        : 30 * 24 * 60 * 60 * 1000;
+    return {
+      nextState: {
+        ...state,
+        isPro: true,
+        isLifetime: state.isLifetime,
+        hasActiveSubscription: !state.isLifetime,
+        hasLegacySubscription: !state.isLifetime,
+        proExpiresAt: state.isLifetime ? undefined : Date.now() + durationMs,
       },
       purchased: true,
       creditedTokens: 0,
@@ -385,6 +447,7 @@ export async function restoreStorePurchases(
     const updated = applyStoreKitSnapshot(state, {
       isPro: res.isPro,
       isLifetime: res.isLifetime,
+      hasActiveSubscription: res.hasActiveSubscription,
       hasLegacySubscription: res.hasLegacySubscription,
       tokenBalance: res.tokenBalance,
       freeQuotaUsed: res.freeQuotaUsed,

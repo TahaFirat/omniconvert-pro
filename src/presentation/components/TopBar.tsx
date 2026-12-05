@@ -1,7 +1,7 @@
 import React from 'react';
 import { Coins, Crown, WifiOff } from 'lucide-react';
 import { useApp } from '../../application/AppContext';
-import { getRemainingFreeExports, getTokenBalance, hasActiveProAccess } from '../../application/billingService';
+import { getTokenBalance, hasActiveProAccess } from '../../application/billingService';
 import { interpolate } from '../../core/i18n';
 
 export const TopBar: React.FC = () => {
@@ -10,7 +10,6 @@ export const TopBar: React.FC = () => {
   const isOffline = settings.offlineOnlyMode;
   const isUnlimited = hasActiveProAccess(entitlements);
   const tokenBalance = getTokenBalance(entitlements);
-  const remainingFree = getRemainingFreeExports(entitlements);
 
   const pageTitle =
     activeTab === 'convert'
@@ -25,9 +24,7 @@ export const TopBar: React.FC = () => {
     ? dict.badges.proTag
     : tokenBalance > 0
       ? interpolate(dict.badges.tokensPill, { count: tokenBalance })
-      : remainingFree > 0
-        ? dict.badges.freeRightPill
-        : dict.badges.getTokensPill;
+      : dict.badges.getTokensPill;
 
   return (
     <header className="top-bar">

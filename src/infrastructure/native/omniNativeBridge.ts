@@ -91,11 +91,15 @@ export interface StoreKitProductInfo {
   displayName: string;
   displayPrice: string;
   description: string;
+  hasFreeTrial?: boolean;
+  freeTrialDays?: number;
+  isEligibleForIntroOffer?: boolean;
 }
 
 export interface NativeEntitlementsSnapshot {
   isPro: boolean;
   isLifetime?: boolean;
+  hasActiveSubscription?: boolean;
   hasLegacySubscription?: boolean;
   tokenBalance?: number;
   freeQuotaUsed?: number;
@@ -116,6 +120,7 @@ export interface OmniBillingPlugin {
     freeQuotaUsed?: number;
     isPro?: boolean;
     isLifetime?: boolean;
+    hasActiveSubscription?: boolean;
     expiresAtMs?: number;
   }>;
   checkActiveEntitlements(): Promise<NativeEntitlementsSnapshot>;

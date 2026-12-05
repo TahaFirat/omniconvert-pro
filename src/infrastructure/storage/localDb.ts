@@ -18,6 +18,7 @@ const KEYS = {
   HISTORY: 'omniconvert_history_v1',
   PRESETS: 'omniconvert_custom_presets_v1',
   ENTITLEMENTS: 'omniconvert_entitlements_v1',
+  ONBOARDING_SEEN: 'omniconvert_onboarding_seen_v1',
 } as const;
 
 function safeReadJson<T>(key: string, fallback: T): T {
@@ -77,12 +78,14 @@ export const localDb = {
   loadEntitlements(): EntitlementState {
     const base = createInitialEntitlementState();
     const raw = safeReadJson<Partial<EntitlementState>>(KEYS.ENTITLEMENTS, base);
+    const hasSub = Boolean(raw.hasActiveSubscription || raw.hasLegacySubscription);
     return {
       ...base,
       ...raw,
       isPro: Boolean(raw.isPro || raw.isLifetime),
       isLifetime: Boolean(raw.isLifetime),
-      hasLegacySubscription: Boolean(raw.hasLegacySubscription),
+      hasActiveSubscription: hasSub && !raw.isLifetime,
+      hasLegacySubscription: hasSub && !raw.isLifetime,
       tokenBalance: typeof raw.tokenBalance === 'number' && Number.isFinite(raw.tokenBalance) ? Math.max(0, Math.floor(raw.tokenBalance)) : 0,
       freeQuotaUsed: typeof raw.freeQuotaUsed === 'number' && Number.isFinite(raw.freeQuotaUsed) ? Math.max(0, Math.floor(raw.freeQuotaUsed)) : 0,
       completedLocalConversions: typeof raw.completedLocalConversions === 'number' ? Math.max(0, Math.floor(raw.completedLocalConversions)) : 0,
@@ -92,6 +95,14 @@ export const localDb = {
 
   saveEntitlements(entitlements: EntitlementState): void {
     safeWriteJson(KEYS.ENTITLEMENTS, entitlements);
+  },
+
+  hasSeenOnboarding(): boolean {
+    return safeReadJson<boolean>(KEYS.ONBOARDING_SEEN, false);
+  },
+
+  markOnboardingSeen(): void {
+    safeWriteJson(KEYS.ONBOARDING_SEEN, true);
   },
 
   estimateStorageBytes(): number {
@@ -111,7 +122,7 @@ export const localDb = {
   wipeAllLocalData(): void {
     try {
       if (typeof localStorage === 'undefined') return;
-      for (const k of Object.values(KEYS)) {
+      for (const k of [KEYS.SETTINGS, KEYS.HISTORY, KEYS.PRESETS, KEYS.ENTITLEMENTS]) {
         localStorage.removeItem(k);
       }
     } catch {

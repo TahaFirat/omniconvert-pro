@@ -8,6 +8,7 @@ import {
   Copy,
   Download,
   FileArchive,
+  Lock,
   Maximize2,
   Moon,
   Pencil,
@@ -50,6 +51,7 @@ interface FilePreviewModalProps {
   target?: PreviewTarget | null;
   originalSizeBytes?: number;
   originalBlob?: Blob;
+  isOutputLocked?: boolean;
   onRequestExportUnlock?: (afterPurchase?: () => void) => Promise<boolean>;
   onRename?: (newFullName: string) => void;
   onClose: () => void;
@@ -70,6 +72,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   target,
   originalSizeBytes,
   originalBlob,
+  isOutputLocked = false,
   onRequestExportUnlock,
   onRename,
   onClose,
@@ -565,25 +568,62 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
           ) : (
             isImage &&
             effectiveImgUrl && (
-              <img
-                src={effectiveImgUrl}
-                alt={item.fileName}
-                onLoad={(e) =>
-                  setImgDims({
-                    w: e.currentTarget.naturalWidth,
-                    h: e.currentTarget.naturalHeight,
-                  })
-                }
-                style={{
-                  width: zoom === 1 ? 'auto' : `${Math.round(zoom * 100)}%`,
-                  maxWidth: zoom <= 1 ? '100%' : 'none',
-                  maxHeight: zoom <= 1 ? '72dvh' : 'none',
-                  height: 'auto',
-                  objectFit: 'contain',
-                  borderRadius: 12,
-                  boxShadow: '0 8px 30px rgba(0,0,0,0.28)',
-                }}
-              />
+              <div style={{ position: 'relative', display: 'inline-flex', maxWidth: '100%', justifyContent: 'center' }}>
+                <img
+                  src={effectiveImgUrl}
+                  alt={item.fileName}
+                  onLoad={(e) =>
+                    setImgDims({
+                      w: e.currentTarget.naturalWidth,
+                      h: e.currentTarget.naturalHeight,
+                    })
+                  }
+                  style={{
+                    width: zoom === 1 ? 'auto' : `${Math.round(zoom * 100)}%`,
+                    maxWidth: zoom <= 1 ? '100%' : 'none',
+                    maxHeight: zoom <= 1 ? '72dvh' : 'none',
+                    height: 'auto',
+                    objectFit: 'contain',
+                    borderRadius: 12,
+                    boxShadow: '0 8px 30px rgba(0,0,0,0.28)',
+                  }}
+                />
+                {isOutputLocked && (
+                  <div
+                    data-testid="preview-watermark-overlay"
+                    style={{
+                      position: 'absolute',
+                      inset: 0,
+                      borderRadius: 12,
+                      pointerEvents: 'none',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      justifyContent: 'space-evenly',
+                      overflow: 'hidden',
+                      background: 'rgba(0, 0, 0, 0.14)',
+                    }}
+                  >
+                    {[0, 1, 2].map((row) => (
+                      <span
+                        key={row}
+                        style={{
+                          transform: 'rotate(-24deg)',
+                          fontSize: '1.15rem',
+                          fontWeight: 800,
+                          letterSpacing: '0.12em',
+                          color: 'rgba(255, 255, 255, 0.56)',
+                          textShadow: '0 2px 10px rgba(0, 0, 0, 0.55)',
+                          whiteSpace: 'nowrap',
+                          userSelect: 'none',
+                        }}
+                      >
+                        {dict.preview.watermarkText}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
             )
           )}
 
@@ -622,20 +662,57 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                 </div>
               )}
               {pdfDataUrl && (
-                <img
-                  src={pdfDataUrl}
-                  alt={`${item.fileName} - ${pdfPage}`}
-                  style={{
-                    width: `${Math.round(zoom * 100)}%`,
-                    maxWidth: zoom <= 1 ? '100%' : 'none',
-                    height: 'auto',
-                    borderRadius: 8,
-                    background: '#FFFFFF',
-                    boxShadow: '0 10px 34px rgba(0,0,0,0.34)',
-                    opacity: pdfLoading ? 0.65 : 1,
-                    transition: 'opacity 0.15s ease',
-                  }}
-                />
+                <div style={{ position: 'relative', display: 'inline-flex', maxWidth: '100%', justifyContent: 'center' }}>
+                  <img
+                    src={pdfDataUrl}
+                    alt={`${item.fileName} - ${pdfPage}`}
+                    style={{
+                      width: `${Math.round(zoom * 100)}%`,
+                      maxWidth: zoom <= 1 ? '100%' : 'none',
+                      height: 'auto',
+                      borderRadius: 8,
+                      background: '#FFFFFF',
+                      boxShadow: '0 10px 34px rgba(0,0,0,0.34)',
+                      opacity: pdfLoading ? 0.65 : 1,
+                      transition: 'opacity 0.15s ease',
+                    }}
+                  />
+                  {isOutputLocked && (
+                    <div
+                      data-testid="preview-watermark-overlay"
+                      style={{
+                        position: 'absolute',
+                        inset: 0,
+                        borderRadius: 8,
+                        pointerEvents: 'none',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        justifyContent: 'space-evenly',
+                        overflow: 'hidden',
+                        background: 'rgba(0, 0, 0, 0.1)',
+                      }}
+                    >
+                      {[0, 1, 2].map((row) => (
+                        <span
+                          key={row}
+                          style={{
+                            transform: 'rotate(-24deg)',
+                            fontSize: '1.15rem',
+                            fontWeight: 800,
+                            letterSpacing: '0.12em',
+                            color: 'rgba(15, 23, 42, 0.42)',
+                            textShadow: '0 1px 6px rgba(255, 255, 255, 0.6)',
+                            whiteSpace: 'nowrap',
+                            userSelect: 'none',
+                          }}
+                        >
+                          {dict.preview.watermarkText}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
               )}
               {pdfError && (
                 <div className="card" style={{ marginTop: 24, textAlign: 'center', fontSize: '0.9rem', color: 'var(--text-muted)' }}>
@@ -669,7 +746,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
 
           {/* Spacious Full-Height Text / Code / DOCX / XLSX / EPUB Reader */}
           {!isPdf && !isImage && !isVideo && !isAudio && !archiveList && resolvedText !== null && (
-            <div className="card" style={{ padding: 18 }}>
+            <div className="card" style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 14 }}>
               <pre
                 style={{
                   margin: 0,
@@ -679,10 +756,26 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                   whiteSpace: 'pre-wrap',
                   wordBreak: 'break-word',
                   color: 'var(--text-primary)',
+                  userSelect: isOutputLocked ? 'none' : 'text',
+                  WebkitUserSelect: isOutputLocked ? 'none' : 'text',
                 }}
               >
-                {resolvedText.slice(0, 24000)}
+                {isOutputLocked
+                  ? resolvedText.slice(0, 420) + (resolvedText.length > 420 ? '\n…' : '')
+                  : resolvedText.slice(0, 24000)}
               </pre>
+              {isOutputLocked && onRequestExportUnlock && (
+                <button
+                  type="button"
+                  data-testid="preview-unlock-banner-btn"
+                  className="btn btn-primary"
+                  style={{ width: '100%' }}
+                  onClick={() => void onRequestExportUnlock()}
+                >
+                  <Lock size={15} />
+                  <span>{dict.preview.unlockBannerCta}</span>
+                </button>
+              )}
             </div>
           )}
 

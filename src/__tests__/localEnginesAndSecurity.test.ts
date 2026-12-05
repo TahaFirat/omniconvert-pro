@@ -235,26 +235,15 @@ describe('Physical Network Guard & Local Tier 2 Engines', () => {
   });
 });
 
-describe('Token + Unlimited Monetization, 1 Free Right, Keychain Sync & Refund Invariants', () => {
-  it('grants exactly 1 free export right, blocks 2nd save until tokens/unlimited are purchased, supports mixed free+token ZIP export, and refunds cleanly on error', async () => {
-    let state = createInitialEntitlementState();
-    expect(getRemainingFreeExports(state)).toBe(1);
+describe('Zero-Free-Export Hybrid Monetization (Tokens + Monthly/Yearly/Lifetime), Keychain Sync & Refund Invariants', () => {
+  it('enforces 0 free exports, unlocks via Token packs or Monthly/Yearly/Lifetime Pro, and refunds tokens cleanly on error', async () => {
+    const state = createInitialEntitlementState();
+    expect(MONETIZATION_CONFIG.FREE_EXPORT_LIMIT).toBe(0);
+    expect(getRemainingFreeExports(state)).toBe(0);
     expect(getTokenBalance(state)).toBe(0);
 
-    // 1st export uses the single free right
-    const first = reserveExportAccess(state, 1);
-    expect(first.reservation.usedType).toBe('free_right');
-    expect(first.reservation.freeUsed).toBe(1);
-    expect(first.reservation.tokensSpent).toBe(0);
-    state = first.nextState;
-    expect(getRemainingFreeExports(state)).toBe(0);
-
-    // 2nd export throws InsufficientCreditsError until user buys tokens or Unlimited
+    // Even the 1st export throws InsufficientCreditsError until tokens or Pro are purchased
     expect(() => reserveExportAccess(state, 1)).toThrow();
-
-    // Failure refunds the free right cleanly
-    const refundedFree = refundExportAccess(state, first.reservation);
-    expect(getRemainingFreeExports(refundedFree)).toBe(1);
 
     // Buying 15 Tokens credits +15 never-expiring tokens
     const buy15 = await purchaseIapProduct(state, MONETIZATION_CONFIG.PRODUCTS.TOKENS_15);
@@ -265,23 +254,35 @@ describe('Token + Unlimited Monetization, 1 Free Right, Keychain Sync & Refund I
     // Exporting spends 1 token & failure refunds it back
     const tokUse = reserveExportAccess(buy15.nextState, 1);
     expect(tokUse.reservation.usedType).toBe('tokens');
+    expect(tokUse.reservation.freeUsed).toBe(0);
+    expect(tokUse.reservation.tokensSpent).toBe(1);
     expect(tokUse.nextState.tokenBalance).toBe(14);
     const tokRefunded = refundExportAccess(tokUse.nextState, tokUse.reservation);
     expect(tokRefunded.tokenBalance).toBe(15);
 
-    // Mixed export (1 free right + 2 tokens = 3 files in ZIP) works seamlessly
-    const mixed = reserveExportAccess({ ...refundedFree, tokenBalance: 5 }, 3);
-    expect(mixed.reservation).toEqual({ usedType: 'mixed', freeUsed: 1, tokensSpent: 2 });
-    expect(mixed.nextState.freeQuotaUsed).toBe(1);
-    expect(mixed.nextState.tokenBalance).toBe(3);
+    // Multi-file ZIP export spends 1 token per locked file
+    const multiZip = reserveExportAccess(tokRefunded, 3);
+    expect(multiZip.reservation).toEqual({ usedType: 'tokens', freeUsed: 0, tokensSpent: 3 });
+    expect(multiZip.nextState.tokenBalance).toBe(12);
 
-    // Buying Lifetime Unlimited spends 0 tokens forever
-    const buyLife = await purchaseIapProduct(tokRefunded, MONETIZATION_CONFIG.PRODUCTS.PRO_LIFETIME);
+    // Buying Yearly Pro subscription activates unlimited access without touching token balance
+    const buyYearly = await purchaseIapProduct(multiZip.nextState, MONETIZATION_CONFIG.PRODUCTS.PRO_YEARLY);
+    expect(buyYearly.purchased).toBe(true);
+    expect(buyYearly.nextState.isPro).toBe(true);
+    expect(buyYearly.nextState.hasActiveSubscription).toBe(true);
+    expect(buyYearly.nextState.isLifetime).toBe(false);
+    const proSubUse = reserveExportAccess(buyYearly.nextState, 10);
+    expect(proSubUse.reservation.usedType).toBe('unlimited');
+    expect(proSubUse.nextState.tokenBalance).toBe(12);
+
+    // Buying Lifetime Unlimited spends 0 tokens forever and clears subscription flag
+    const buyLife = await purchaseIapProduct(buyYearly.nextState, MONETIZATION_CONFIG.PRODUCTS.PRO_LIFETIME);
     expect(buyLife.purchased).toBe(true);
     expect(buyLife.nextState.isLifetime).toBe(true);
+    expect(buyLife.nextState.hasActiveSubscription).toBe(false);
     const unlimitedUse = reserveExportAccess(buyLife.nextState, 10);
     expect(unlimitedUse.reservation.usedType).toBe('unlimited');
-    expect(unlimitedUse.nextState.tokenBalance).toBe(15);
+    expect(unlimitedUse.nextState.tokenBalance).toBe(12);
   });
 
   it('safely sanitizes and preserves extensions when renaming PDFs and other files', () => {

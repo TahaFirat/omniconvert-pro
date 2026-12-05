@@ -30,7 +30,7 @@ export const SECURITY_GUARDS = {
 } as const;
 
 export const MONETIZATION_CONFIG = {
-  FREE_EXPORT_LIMIT: 1,
+  FREE_EXPORT_LIMIT: 0,
   TOKENS_PER_EXPORT: 1,
   FREE_BATCH_LIMIT: 50,
   PRO_BATCH_LIMIT: 150,
@@ -39,6 +39,8 @@ export const MONETIZATION_CONFIG = {
   PRODUCTS: {
     TOKENS_15: 'com.omniconvert.tokens.15',
     TOKENS_50: 'com.omniconvert.tokens.50',
+    PRO_MONTHLY: 'com.omniconvert.pro.monthly',
+    PRO_YEARLY: 'com.omniconvert.pro.yearly',
     PRO_LIFETIME: 'com.omniconvert.pro.lifetime',
   },
   TOKEN_GRANTS: {

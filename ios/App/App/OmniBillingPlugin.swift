@@ -269,10 +269,12 @@ public class OmniBillingPlugin: CAPPlugin, CAPBridgedPlugin {
         }
 
         let vaultState = await tokenVault.snapshot()
+        let activeSub = hasLegacySubscription && !isLifetime
         var payload: [String: Any] = [
             "isPro": isPro || isLifetime,
             "isLifetime": isLifetime,
-            "hasLegacySubscription": hasLegacySubscription && !isLifetime,
+            "hasActiveSubscription": activeSub,
+            "hasLegacySubscription": activeSub,
             "tokenBalance": vaultState.tokenBalance,
             "freeQuotaUsed": vaultState.freeQuotaUsed,
             "activeProductIds": activeIds
@@ -283,7 +285,7 @@ public class OmniBillingPlugin: CAPPlugin, CAPBridgedPlugin {
         return payload
     }
 
-    /// Fetches live localized product metadata & displayPrice (TRY / USD / EUR) directly from App Store.
+    /// Fetches live localized product metadata, displayPrice & StoreKit 2 intro offer eligibility from App Store.
     @objc public func getProducts(_ call: CAPPluginCall) {
         let productIds = call.getArray("productIds", String.self) ?? []
         guard !productIds.isEmpty else {
@@ -297,13 +299,36 @@ public class OmniBillingPlugin: CAPPlugin, CAPBridgedPlugin {
                 for p in products {
                     self.cachedProducts[p.id] = p
                 }
-                let list: [[String: Any]] = products.map { p in
-                    [
+                var list: [[String: Any]] = []
+                for p in products {
+                    var hasFreeTrial = false
+                    var freeTrialDays = 0
+                    var isEligibleForIntroOffer = false
+                    if let sub = p.subscription, let intro = sub.introductoryOffer, intro.paymentMode == .freeTrial {
+                        hasFreeTrial = true
+                        switch intro.period.unit {
+                        case .day:
+                            freeTrialDays = intro.period.value
+                        case .week:
+                            freeTrialDays = intro.period.value * 7
+                        case .month:
+                            freeTrialDays = intro.period.value * 30
+                        case .year:
+                            freeTrialDays = intro.period.value * 365
+                        @unknown default:
+                            freeTrialDays = 3
+                        }
+                        isEligibleForIntroOffer = await sub.isEligibleForIntroOffer
+                    }
+                    list.append([
                         "id": p.id,
                         "displayName": p.displayName,
                         "displayPrice": p.displayPrice,
-                        "description": p.description
-                    ]
+                        "description": p.description,
+                        "hasFreeTrial": hasFreeTrial,
+                        "freeTrialDays": freeTrialDays,
+                        "isEligibleForIntroOffer": isEligibleForIntroOffer
+                    ])
                 }
                 call.resolve(["products": list])
             } catch {
@@ -380,7 +405,8 @@ public class OmniBillingPlugin: CAPPlugin, CAPBridgedPlugin {
                             "tokenBalance": snapshot["tokenBalance"] ?? 0,
                             "freeQuotaUsed": snapshot["freeQuotaUsed"] ?? 0,
                             "isPro": snapshot["isPro"] ?? false,
-                            "isLifetime": snapshot["isLifetime"] ?? false
+                            "isLifetime": snapshot["isLifetime"] ?? false,
+                            "hasActiveSubscription": snapshot["hasActiveSubscription"] ?? false
                         ]
                         if let exp = transaction.expirationDate {
                             res["expiresAtMs"] = exp.timeIntervalSince1970 * 1000.0
@@ -433,7 +459,7 @@ public class OmniBillingPlugin: CAPPlugin, CAPBridgedPlugin {
     /// Atomically reserves free right and/or tokens from the Keychain vault.
     @objc public func consumeQuota(_ call: CAPPluginCall) {
         let amount = max(1, call.getInt("amount") ?? 1)
-        let freeLimit = max(0, call.getInt("freeLimit") ?? 1)
+        let freeLimit = max(0, call.getInt("freeLimit") ?? 0)
         Task { @MainActor in
             let current = await self.computeCurrentEntitlements()
             if (current["isPro"] as? Bool) == true || (current["isLifetime"] as? Bool) == true {

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Archive, CheckCircle2, Eye, Pencil, RotateCcw, Share2, X } from 'lucide-react';
+import { Archive, CheckCircle2, Eye, Lock, Pencil, RotateCcw, Share2, X } from 'lucide-react';
 import { useApp } from '../../application/AppContext';
+import { hasActiveProAccess } from '../../application/billingService';
 import { interpolate } from '../../core/i18n';
 import type { ConversionOutput } from '../../domain/entities/job';
 import { shareOrDownloadOutput } from '../../infrastructure/native/omniNativeBridge';
@@ -29,6 +30,7 @@ function getSizeSummary(beforeBytes: number, afterBytes?: number): { text: strin
 export const QueueScreen: React.FC = () => {
   const {
     dict,
+    entitlements,
     jobs,
     cancelJob,
     retryJob,
@@ -37,6 +39,7 @@ export const QueueScreen: React.FC = () => {
     bundleCompletedAsZip,
     unlockJobExport,
   } = useApp();
+  const isUnlimited = hasActiveProAccess(entitlements);
 
   const handleShareJob = async (jobId: string, blob: Blob, fileName: string) => {
     const unlocked = await unlockJobExport(jobId, () => {
@@ -211,7 +214,7 @@ export const QueueScreen: React.FC = () => {
                         void handleShareJob(job.id, job.output!.blob!, job.output!.fileName)
                       }
                     >
-                      <Share2 size={17} />
+                      {!job.exportUnlocked && !isUnlimited ? <Lock size={15} /> : <Share2 size={17} />}
                       <span>{dict.queue.share}</span>
                     </button>
                   </div>
@@ -238,6 +241,11 @@ export const QueueScreen: React.FC = () => {
         output={previewState?.output ?? null}
         originalSizeBytes={previewState?.originalBytes}
         originalBlob={previewState?.originalBlob}
+        isOutputLocked={Boolean(
+          previewState &&
+            !isUnlimited &&
+            !jobs.find((j) => j.id === previewState.jobId)?.exportUnlocked,
+        )}
         onRequestExportUnlock={
           previewState
             ? (afterPurchase) => unlockJobExport(previewState.jobId, afterPurchase)

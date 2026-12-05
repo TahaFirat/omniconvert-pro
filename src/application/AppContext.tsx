@@ -21,6 +21,7 @@ import { OmniError } from '../core/errors';
 import { buildRenamedFileName, splitFileName } from '../core/fileNameUtils';
 import {
   type EntitlementState,
+  type StoreProductMetaMap,
   type StoreProductPriceMap,
 } from '../domain/entities/billing';
 import type { FileInspectionResult } from '../domain/entities/format';
@@ -53,7 +54,7 @@ import {
 } from '../infrastructure/storage/localDb';
 import {
   applyStoreKitSnapshot,
-  fetchStoreKitPrices,
+  fetchStoreKitProductMeta,
   getBatchLimit,
   getPresetLimit,
   hasActiveProAccess,
@@ -68,6 +69,7 @@ import {
 import { buildOutputFileName, runConversionJob } from './conversionOrchestrator';
 
 export type ActiveTab = 'convert' | 'queue' | 'history' | 'settings';
+export type PaywallContext = 'default' | 'export_ready' | 'pdf_save' | 'onboarding';
 
 export interface ActiveWorkspaceState {
   toolId: GuidedToolId;
@@ -107,7 +109,10 @@ interface AppContextValue {
   toastMessage: string | null;
   showToast: (msg: string) => void;
   paywallOpen: boolean;
-  setPaywallOpen: (open: boolean) => void;
+  paywallContext: PaywallContext;
+  setPaywallOpen: (open: boolean, context?: PaywallContext) => void;
+  onboardingOpen: boolean;
+  dismissOnboarding: (openPlans?: boolean) => void;
   reviewPromptVisible: boolean;
   dismissReviewPrompt: (rateNow: boolean) => void;
 
@@ -151,6 +156,7 @@ interface AppContextValue {
 
   entitlements: EntitlementState;
   storePrices: StoreProductPriceMap;
+  storeProductMeta: StoreProductMetaMap;
   refreshStorePrices: () => Promise<void>;
   buyProduct: (
     productId: string,
@@ -262,8 +268,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     localDb.loadEntitlements(),
   );
   const [storePrices, setStorePrices] = useState<StoreProductPriceMap>({});
+  const [storeProductMeta, setStoreProductMeta] = useState<StoreProductMetaMap>({});
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [paywallOpen, setPaywallOpen] = useState(false);
+  const [paywallContext, setPaywallContext] = useState<PaywallContext>('default');
+  const [onboardingOpen, setOnboardingOpen] = useState<boolean>(() => {
+    const initEnt = localDb.loadEntitlements();
+    return !localDb.hasSeenOnboarding() && !hasActiveProAccess(initEnt) && initEnt.tokenBalance === 0;
+  });
   const [reviewPromptVisible, setReviewPromptVisible] = useState(false);
   const [cacheBytes, setCacheBytes] = useState<number>(() => localDb.estimateStorageBytes());
 
@@ -275,10 +287,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   jobsRef.current = jobs;
   const pendingAfterPurchaseRef = useRef<(() => void) | null>(null);
 
-  const setPaywallOpenSafe = useCallback((open: boolean) => {
-    setPaywallOpen(open);
-    if (!open) {
+  const setPaywallOpenSafe = useCallback((open: boolean, context?: PaywallContext) => {
+    if (open) {
+      setPaywallContext(context ?? 'default');
+    } else {
       pendingAfterPurchaseRef.current = null;
+    }
+    setPaywallOpen(open);
+  }, []);
+
+  const dismissOnboarding = useCallback((openPlans = false) => {
+    localDb.markOnboardingSeen();
+    setOnboardingOpen(false);
+    if (openPlans) {
+      setPaywallContext('onboarding');
+      setPaywallOpen(true);
     }
   }, []);
 
@@ -310,7 +333,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const refreshStorePrices = useCallback(async () => {
-    const prices = await fetchStoreKitPrices(settings.locale);
+    const meta = await fetchStoreKitProductMeta(settings.locale);
+    setStoreProductMeta(meta);
+    const prices: StoreProductPriceMap = {};
+    for (const [id, info] of Object.entries(meta)) {
+      prices[id] = info.displayPrice;
+    }
     setStorePrices(prices);
   }, [settings.locale]);
 
@@ -319,12 +347,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (
       synced.isPro !== entitlementsRef.current.isPro ||
       synced.isLifetime !== entitlementsRef.current.isLifetime ||
+      synced.hasActiveSubscription !== entitlementsRef.current.hasActiveSubscription ||
       synced.hasLegacySubscription !== entitlementsRef.current.hasLegacySubscription ||
       synced.proExpiresAt !== entitlementsRef.current.proExpiresAt ||
       synced.tokenBalance !== entitlementsRef.current.tokenBalance ||
       synced.freeQuotaUsed !== entitlementsRef.current.freeQuotaUsed
     ) {
       commitEntitlements(synced);
+      if (hasActiveProAccess(synced) || synced.tokenBalance > 0) {
+        setOnboardingOpen(false);
+      }
     }
   }, [commitEntitlements]);
 
@@ -943,6 +975,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return true;
       } catch {
         pendingAfterPurchaseRef.current = onUnlockedAfterPurchase ?? null;
+        setPaywallContext('export_ready');
         setPaywallOpen(true);
         return false;
       }
@@ -967,6 +1000,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         pendingAfterPurchaseRef.current = () => {
           void bundleCompletedAsZip();
         };
+        setPaywallContext('export_ready');
         setPaywallOpen(true);
         return;
       }
@@ -1038,6 +1072,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const res = await purchaseIapProduct(entitlementsRef.current, productId);
         if (res.purchased) {
           commitEntitlements(res.nextState);
+          if (hasActiveProAccess(res.nextState)) {
+            setJobs((prev) => prev.map((j) => (j.status === 'completed' ? { ...j, exportUnlocked: true } : j)));
+          }
           if (res.creditedTokens && res.creditedTokens > 0) {
             showToast(interpolate(dict.paywall.tokensAddedToast, { count: res.creditedTokens }));
           } else {
@@ -1159,6 +1196,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return res.reservation;
       } catch {
         pendingAfterPurchaseRef.current = onUnlockedAfterPurchase ?? null;
+        setPaywallContext('pdf_save');
         setPaywallOpen(true);
         return null;
       }
@@ -1281,7 +1319,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     toastMessage,
     showToast,
     paywallOpen,
+    paywallContext,
     setPaywallOpen: setPaywallOpenSafe,
+    onboardingOpen,
+    dismissOnboarding,
     reviewPromptVisible,
     dismissReviewPrompt,
     settings,
@@ -1315,6 +1356,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     deleteCustomPreset,
     entitlements,
     storePrices,
+    storeProductMeta,
     refreshStorePrices,
     buyProduct,
     restorePurchases,
